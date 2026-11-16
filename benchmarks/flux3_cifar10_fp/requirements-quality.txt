@@ -1,0 +1,9 @@
+# Separate environment for legacy ImageReward/BLIP dependencies.
+transformers>=4.38,<5
+pyiqa
+image-reward
+clean-fid>=0.1.35
+huggingface_hub
+Pillow>=10
+numpy>=1.26,<3
+scipy>=1.11,<1.18

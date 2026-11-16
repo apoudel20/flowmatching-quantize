@@ -1,0 +1,2 @@
+Model,Method,Precision,N,FID_real,KID_x1000_real,CLIP_cosine,CLIP_IQA,ImageReward,seconds_per_image_median,peak_allocated_GiB
+flux3-klein,full_precision,BF16 unquantized; VAE FP32,5000,108.29241464123567,24.448422715067863,,,,4.901283262999982,21.99971294403076

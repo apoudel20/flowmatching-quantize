@@ -1,0 +1,79 @@
+{
+  "distribution": {
+    "FID": 108.29241464123567,
+    "KID": 0.024448422715067863,
+    "KID_max_subset_size": 1000,
+    "KID_numpy_seed": 0,
+    "KID_subsets": 100,
+    "KID_x1000": 24.448422715067863,
+    "environment": {
+      "packages": {
+        "Pillow": {
+          "version": "13.0.0"
+        },
+        "accelerate": {
+          "version": "1.15.0"
+        },
+        "clean-fid": {
+          "version": "0.1.35"
+        },
+        "diffusers": {
+          "direct_url": {
+            "url": "https://github.com/huggingface/diffusers.git",
+            "vcs_info": {
+              "commit_id": "0905b667fe3f37f43b6ef9c6e05ad20636206938",
+              "requested_revision": "main",
+              "vcs": "git"
+            }
+          },
+          "version": "0.42.0.dev0"
+        },
+        "huggingface-hub": {
+          "version": "2.4.0"
+        },
+        "numpy": {
+          "version": "2.5.4"
+        },
+        "scipy": {
+          "version": "1.17.1"
+        },
+        "torch": {
+          "version": "2.11.0+cu128"
+        },
+        "torchvision": {
+          "version": "0.26.0+cu128"
+        },
+        "transformers": {
+          "version": "5.22.2"
+        }
+      },
+      "platform": "Linux-5.14.0-687.24.1.el9_8.x86_64-x86_64-with-glibc2.35",
+      "python": "3.12.16 (main, Oct 26 2026, 11:37:43) [GCC 15.3.0]"
+    },
+    "estimated_generation_GPU_hours": 6.739653106092218,
+    "generated_count": 5000,
+    "metric_mode": "clean-fid clean / InceptionV3",
+    "peak_allocated_GiB": 21.99971294403076,
+    "peak_reserved_GiB": 25.1171875,
+    "plan_hash": "a09b0c785ab75458442e7a5856802260c2086ae55a82d2b76aa434d29b83d45a",
+    "preprocessing": "Pillow RGB bicubic with reducing_gap=None -> 32x32 PNG",
+    "reference": "CIFAR-10 test, all 10000 native 32x32 images",
+    "reference_count": 10000,
+    "seconds_per_image_mean": 4.8525502363863975,
+    "seconds_per_image_median": 4.901283262999982
+  },
+  "quality": {},
+  "table_row": {
+    "CLIP_IQA": null,
+    "CLIP_cosine": null,
+    "FID_real": 108.29241464123567,
+    "ImageReward": null,
+    "KID_x1000_real": 24.448422715067863,
+    "Method": "full_precision",
+    "Model": "flux3-klein",
+    "N": 5000,
+    "Precision": "BF16 unquantized; VAE FP32",
+    "peak_allocated_GiB": 21.99971294403076,
+    "seconds_per_image_median": 4.901283262999982
+  }
+}

@@ -1,0 +1,36 @@
+{
+  "components": {
+    "prompt_upsampler": {
+      "repo": "black-forest-labs/flux-3-image-klein-pup",
+      "revision": "a57899549f8f6f64c6c4d88db30827d496ff76d0",
+      "subfolder": ""
+    },
+    "prompt_upsampler_processor": {
+      "repo": "black-forest-labs/flux-3-image-klein-pup",
+      "revision": "a57899549f8f6f64c6c4d88db30827d496ff76d0",
+      "subfolder": ""
+    },
+    "text_encoder": {
+      "repo": "black-forest-labs/flux-3-image-klein",
+      "revision": "09561231f44e41381c461caf53d5452005a60ac9",
+      "subfolder": "text_encoder"
+    },
+    "tokenizer": {
+      "repo": "black-forest-labs/flux-3-image-klein",
+      "revision": "09561231f44e41381c461caf53d5452005a60ac9",
+      "subfolder": "text_encoder"
+    },
+    "transformer": {
+      "repo": "black-forest-labs/flux-3-image-klein",
+      "revision": "09561231f44e41381c461caf53d5452005a60ac9",
+      "subfolder": "transformer"
+    },
+    "vae": {
+      "repo": "black-forest-labs/flux-3-image-klein",
+      "revision": "09561231f44e41381c461caf53d5452005a60ac9",
+      "subfolder": "vae"
+    }
+  },
+  "model_id": "black-forest-labs/flux-3-image-klein",
+  "model_revision": "09561231f44e41381c461caf53d5452005a60ac9"
+}

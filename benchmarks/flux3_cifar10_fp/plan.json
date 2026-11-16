@@ -1,0 +1,62 @@
+{
+  "classes": [
+    "airplane",
+    "automobile",
+    "bird",
+    "cat",
+    "deer",
+    "dog",
+    "frog",
+    "horse",
+    "ship",
+    "truck"
+  ],
+  "experiment": {
+    "extension": null,
+    "label": "full_precision"
+  },
+  "model": {
+    "adapter": "flux3_modular",
+    "backbone": "transformer",
+    "component_dtypes": {
+      "vae": "float32"
+    },
+    "default_size": 1024,
+    "default_steps": 16,
+    "dtype": "bfloat16",
+    "generation_kwargs": {},
+    "guidance_scale": null,
+    "name": "flux3-klein",
+    "pipeline_class": "ModularPipeline",
+    "placement": "cuda",
+    "precision_label": "BF16 unquantized; VAE FP32",
+    "prompt_policy": "upsample",
+    "repo_id": "black-forest-labs/flux-3-image-klein",
+    "size_multiple": 16,
+    "step_range": [
+      4,
+      16
+    ]
+  },
+  "model_id": "black-forest-labs/flux-3-image-klein",
+  "precision": "BF16 unquantized; VAE FP32",
+  "prompts": [
+    "A photograph of an airplane.",
+    "A photograph of an automobile.",
+    "A photograph of a bird.",
+    "A photograph of a cat.",
+    "A photograph of a deer.",
+    "A photograph of a dog.",
+    "A photograph of a frog.",
+    "A photograph of a horse.",
+    "A photograph of a ship.",
+    "A photograph of a truck."
+  ],
+  "reference": "CIFAR-10 test, all 10000 native 32x32 images",
+  "resize": "Pillow RGB bicubic with reducing_gap=None -> 32x32 PNG",
+  "samples_per_class": 500,
+  "schema": 2,
+  "seed_offset": 100000,
+  "size": 1024,
+  "steps": 16
+}

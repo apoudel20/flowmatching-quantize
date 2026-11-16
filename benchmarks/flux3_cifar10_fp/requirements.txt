@@ -1,0 +1,17 @@
+# Generation + FID/KID. Install torch/torchvision first with setup_env.sh.
+# Diffusers is installed separately from a Git ref; installed commit is recorded.
+transformers>=5,<6
+accelerate>=1
+huggingface_hub>=1
+safetensors>=0.4
+Pillow>=10
+numpy>=1.26,<3
+# clean-fid uses scipy.linalg.sqrtm(..., disp=False), removed in SciPy 1.18.
+scipy>=1.11,<1.18
+clean-fid>=0.1.35
+sentencepiece
+protobuf
+
+# Standard FLUX.1 / Sana / PixArt tokenizer and text cleaning dependencies.
+ftfy
+beautifulsoup4

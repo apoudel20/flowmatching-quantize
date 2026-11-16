@@ -1,0 +1,46 @@
+{
+  "cuda_build": "12.8",
+  "gpu": "NVIDIA A100-SXM4-40GB",
+  "packages": {
+    "Pillow": {
+      "version": "13.0.0"
+    },
+    "accelerate": {
+      "version": "1.15.0"
+    },
+    "clean-fid": {
+      "version": "0.1.35"
+    },
+    "diffusers": {
+      "direct_url": {
+        "url": "https://github.com/huggingface/diffusers.git",
+        "vcs_info": {
+          "commit_id": "0905b667fe3f37f43b6ef9c6e05ad20636206938",
+          "requested_revision": "main",
+          "vcs": "git"
+        }
+      },
+      "version": "0.42.0.dev0"
+    },
+    "huggingface-hub": {
+      "version": "2.4.0"
+    },
+    "numpy": {
+      "version": "2.5.4"
+    },
+    "scipy": {
+      "version": "1.17.1"
+    },
+    "torch": {
+      "version": "2.11.0+cu128"
+    },
+    "torchvision": {
+      "version": "0.26.0+cu128"
+    },
+    "transformers": {
+      "version": "5.22.2"
+    }
+  },
+  "platform": "Linux-5.14.0-687.24.1.el9_8.x86_64-x86_64-with-glibc2.35",
+  "python": "3.12.16 (main, Oct 26 2026, 11:37:43) [GCC 15.3.0]"
+}

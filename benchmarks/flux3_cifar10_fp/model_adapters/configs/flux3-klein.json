@@ -1,0 +1,23 @@
+{
+  "adapter": "flux3_modular",
+  "dtype": "bfloat16",
+  "default_size": 1024,
+  "default_steps": 16,
+  "guidance_scale": null,
+  "placement": "cuda",
+  "prompt_policy": "upsample",
+  "backbone": "transformer",
+  "component_dtypes": {
+    "vae": "float32"
+  },
+  "generation_kwargs": {},
+  "precision_label": "BF16 unquantized; VAE FP32",
+  "size_multiple": 16,
+  "step_range": [
+    4,
+    16
+  ],
+  "name": "flux3-klein",
+  "repo_id": "black-forest-labs/flux-3-image-klein",
+  "pipeline_class": "ModularPipeline"
+}

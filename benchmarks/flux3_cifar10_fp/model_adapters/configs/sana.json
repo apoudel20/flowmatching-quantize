@@ -1,0 +1,21 @@
+{
+  "adapter": "diffusers",
+  "dtype": "bfloat16",
+  "default_size": 1024,
+  "default_steps": 20,
+  "guidance_scale": 5.0,
+  "placement": "cuda",
+  "prompt_policy": "raw",
+  "backbone": "transformer",
+  "component_dtypes": {},
+  "generation_kwargs": {},
+  "precision_label": "BF16 unquantized",
+  "size_multiple": 32,
+  "step_range": [
+    1,
+    1000
+  ],
+  "name": "sana",
+  "repo_id": "Efficient-Large-Model/Sana_1600M_1024px_BF16_diffusers",
+  "pipeline_class": "SanaPipeline"
+}

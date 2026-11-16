@@ -1,0 +1,21 @@
+{
+  "adapter": "diffusers",
+  "dtype": "float16",
+  "default_size": 1024,
+  "default_steps": 20,
+  "guidance_scale": 4.5,
+  "placement": "cuda",
+  "prompt_policy": "raw",
+  "backbone": "transformer",
+  "component_dtypes": {},
+  "generation_kwargs": {},
+  "precision_label": "FP16 unquantized",
+  "size_multiple": 16,
+  "step_range": [
+    1,
+    1000
+  ],
+  "name": "pixart-sigma",
+  "repo_id": "PixArt-alpha/PixArt-Sigma-XL-2-1024-MS",
+  "pipeline_class": "PixArtSigmaPipeline"
+}

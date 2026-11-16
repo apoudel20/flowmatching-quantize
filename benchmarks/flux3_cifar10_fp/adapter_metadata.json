@@ -1,0 +1,42 @@
+{
+  "backbone_class": "Flux3Transformer2DModel",
+  "backbone_parameter_dtypes": {
+    "torch.bfloat16": 273,
+    "torch.float32": 86
+  },
+  "extension": {},
+  "pipeline_class": "Flux3DistilledModularPipeline",
+  "placement": "cuda",
+  "scheduler_class": "FlowMatchEulerDiscreteScheduler",
+  "scheduler_config": {
+    "_use_default_values": [
+      "invert_sigmas",
+      "base_image_seq_len",
+      "use_karras_sigmas",
+      "use_beta_sigmas",
+      "max_image_seq_len",
+      "time_shift_type",
+      "shift_terminal",
+      "use_exponential_sigmas",
+      "base_shift",
+      "stochastic_sampling",
+      "num_train_timesteps",
+      "max_shift",
+      "use_dynamic_shifting"
+    ],
+    "base_image_seq_len": 256,
+    "base_shift": 0.5,
+    "invert_sigmas": false,
+    "max_image_seq_len": 4096,
+    "max_shift": 1.15,
+    "num_train_timesteps": 1000,
+    "shift": 6.93,
+    "shift_terminal": null,
+    "stochastic_sampling": false,
+    "time_shift_type": "exponential",
+    "use_beta_sigmas": false,
+    "use_dynamic_shifting": false,
+    "use_exponential_sigmas": false,
+    "use_karras_sigmas": false
+  }
+}
