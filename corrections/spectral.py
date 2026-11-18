@@ -5,13 +5,14 @@
 P_0 is the per-image spatial mean (the DC bin) and P_1..P_K are radial bands of the 2-D spectrum, so a single
 gain per channel (TimeBinAffine) is the special case a[j, c, k] = a[j, c]. Model weights stay frozen.
 """
+import copy
 import time
 
 import torch
 
-from .affine import TimeBinAffine
 from .fitting import StepStatistics
 from .sampling import euler
+from .tables import StepTable, pooled
 
 EDGES = (0.0, 0.0625, 0.125, 0.25, 0.375, 1.0)          # radial band edges in cycles per pixel
 
@@ -51,12 +52,30 @@ class BandTimeAffine(torch.nn.Module):
         return out
 
 
+class BandTableAffine(StepTable, BandTimeAffine):
+    """BandTimeAffine whose rows follow a table over sampler steps (tables.time_index)."""
+
+    def __init__(self, index, channels=3, size=32, edges=EDGES):
+        index = torch.as_tensor(index)
+        super().__init__(int(index.max()) + 1, channels, size, edges)
+        self.set_index(index)
+
+    @classmethod
+    def from_coefficients(cls, a, beta, size, edges=EDGES, index=None):
+        out = cls(index, a.shape[1], size, edges)
+        with torch.no_grad():
+            out.a.copy_(a)
+            out.beta.copy_(beta)
+        return out
+
+
 def scaled(correction, strength):
     """The correction moved toward (strength < 1) or past (strength > 1) the identity."""
-    if isinstance(correction, BandTimeAffine):
-        return BandTimeAffine.from_coefficients(1 + strength * (correction.a.detach() - 1), strength * correction.beta.detach(),
-                                                correction.size, correction.edges)
-    return TimeBinAffine.from_coefficients(1 + strength * (correction.a.detach() - 1), strength * correction.beta.detach())
+    out = copy.deepcopy(correction)
+    with torch.no_grad():
+        out.a.copy_(1 + strength * (correction.a - 1))
+        out.beta.copy_(strength * correction.beta)
+    return out
 
 
 class BandStatistics:
@@ -82,11 +101,9 @@ class BandStatistics:
         for key, value in (('f', mf), ('q', mq), ('ff', mf * mf), ('qq', mq * mq), ('fq', mf * mq)):
             self.mean[key][step] += value.sum(0).cpu()
 
-    def binned(self, bins):
-        index = (torch.arange(self.steps) * bins) // self.steps
-        power = {k: torch.zeros(bins, *v.shape[1:], dtype=torch.float64).index_add_(0, index, v) for k, v in self.power.items()}
-        mean = {k: torch.zeros(bins, self.channels, dtype=torch.float64).index_add_(0, index, v) for k, v in self.mean.items()}
-        return power, mean
+    def binned(self, bins, index=None):
+        index = (torch.arange(self.steps) * bins) // self.steps if index is None else index
+        return pooled(self.power, index), pooled(self.mean, index)
 
 
 @torch.no_grad()
@@ -107,14 +124,15 @@ def collect(velocity_reference, velocity_quantized, noise, steps, batch, device,
     return step_stats, band_stats
 
 
-def fit_band(stats, bins=4, estimator='debias'):
-    """Per-(time bin, channel, band) gains from paired spectral moments.
+def fit_band(stats, bins=4, estimator='debias', index=None):
+    """Per-(time bin, channel, band) gains from paired spectral moments. With `index` (tables.time_index) the rows
+    follow that table instead of equal time bins and a BandTableAffine is returned.
 
     debias          a = 1 / gain with gain = <v_fp, v_q> / <v_fp, v_fp> in the band; the offset removes the mean shift.
     least_squares   a = <v_fp, v_q> / <v_q, v_q> in the band.
     """
     started = time.perf_counter()
-    power, mean = stats.binned(bins)
+    power, mean = stats.binned(bins, index)
     n = mean['n']
     mf, mq = mean['f'] / n, mean['q'] / n
     vf, vq = mean['ff'] / n - mf * mf, mean['qq'] / n - mq * mq
@@ -130,8 +148,11 @@ def fit_band(stats, bins=4, estimator='debias'):
         beta = mf - dc * mq
     else:
         raise ValueError('Unknown band estimator')
-    correction = BandTimeAffine.from_coefficients(a.float(), beta.float(), stats.size, stats.edges)
-    log = {'method': f'band/{estimator}', 'bins': bins, 'edges': list(stats.edges), 'updates': 0,
+    if index is None:
+        correction = BandTimeAffine.from_coefficients(a.float(), beta.float(), stats.size, stats.edges)
+    else:
+        correction = BandTableAffine.from_coefficients(a.float(), beta.float(), stats.size, stats.edges, index)
+    log = {'method': f'band/{estimator}', 'bins': len(a), 'edges': list(stats.edges), 'updates': 0,
            'gain': torch.cat([dc_gain.unsqueeze(-1), band_gain], -1).tolist(),
            'correlation': (power['fq'] / (power['ff'] * power['qq']).sqrt()).tolist(),
            'fit_seconds': time.perf_counter() - started}

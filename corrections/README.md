@@ -12,9 +12,10 @@ Small, frozen-model corrections for a quantized flow-matching sampler, and the f
 | `fitting.py` | `fit_final`, `fit_step`, `fit_traj`, each returning the correction and a cost log |
 | `study.py` | The study driver: pilot, quantize, fit, generate, latency, evaluate |
 | `spectral.py` | `BandTimeAffine` (one gain per time bin, channel and spatial-frequency band: 84 scalars), its closed-form fit, calibration on the corrected sampler's own trajectories, and the leftover-noise diagnostic |
-| `mechanism.py` | A follow-up screen on a finished study's model: controls, a strength sweep, band-wise and re-measured gain inversion, other step counts |
+| `tables.py` | Time tables for the corrections (equal bins, one row per sampler step, or dyadic in steps-to-go), fits on any table, and ports of two published rules as comparison arms: Q-Drift (arXiv 2603.18095) and a per-step least-squares scale in the manner of TAC-Diffusion (arXiv 2407.03917) |
+| `mechanism.py` | Follow-up screens on a finished study's model: controls, a strength sweep, band-wise and re-measured gain inversion, per-step tables, the published rules, other step counts |
 | `standins/` | Temporary implementations of the other workstreams (see below) |
-| `tests/` | CPU tests on analytic fields (`python3 -m unittest corrections.tests.test_core corrections.tests.test_standins corrections.tests.test_spectral`) |
+| `tests/` | CPU tests on analytic fields (`python3 -m unittest corrections.tests.test_core corrections.tests.test_standins corrections.tests.test_spectral corrections.tests.test_tables`) |
 
 ## The interface the corrections need
 
@@ -81,12 +82,16 @@ The stand-in quantizer simulates values only. Its `theoretical_packed_bytes` is 
 ```bash
 python3 -m corrections.mechanism --study runs/cifar_w5a8 --out runs/mechanism_k50 --bank 10 --arms full
 python3 -m corrections.mechanism --study runs/cifar_w5a8 --out runs/mechanism_k8 --bank 10 --arms sweep --steps 8
+python3 -m corrections.mechanism --study runs/cifar_w5a8 --out runs/mechanism2_k50 --bank 11 --arms resolution
 ```
 
 `--study` is a directory made by `corrections.study`; its checkpoint, quantizer and activation ranges are reused.
 A bank index the study did not use gives fresh calibration and evaluation noise. Arms: the two samplers, the two
 per-step fits, the debias fit at other strengths, the debias fit applied to the full-precision model (a control),
 band-wise gain inversion, and both gain inversions re-measured on the corrected sampler's own trajectories.
+`--arms resolution` is the second screen: the same corrections with one row per sampler step, at several
+strengths, and the two published rules. `--arms transfer` is a shorter list for a second checkpoint. Every run
+saves its per-step moment sums (`statistics.pt`), so other tables can be fitted afterwards without a GPU.
 
 ## First results (development runs, stand-in quantizer)
 
@@ -136,3 +141,89 @@ run):
 
 Other step counts, same model (damage recovered by debias / band-wise debias): 8 steps 39% / 37%, 16 steps
 62% / 69%, 50 steps 70% / 84%, 100 steps 69% / 84%. The corrections recover less at few steps.
+
+### Second screen: time resolution and published rules
+
+Same model, fresh seeds again, criteria written before the run. "Per step" means one table row per sampler step
+instead of four time bins (band-wise: 50 × 3 × 6 gains and 150 offsets, about 4 kB).
+
+| Arm (50 steps) | KID | Damage recovered |
+|---|---|---|
+| FP | 3.72 | |
+| Q | 42.43 | |
+| Q-Drift rule (our port) | 40.50 | 5% |
+| per-step least-squares scale, TAC-Diffusion style (our port) | 29.18 | 34% |
+| debias, four bins | 15.33 | 70% |
+| debias, per step | 14.24 | 73% |
+| debias, four bins, 1.5× strength (strength tuned on the first screen) | 8.17 | 88% |
+| band-wise, four bins | 9.61 | 85% |
+| band-wise, four bins, 1.5× strength | 7.32 | 91% |
+| band-wise, four bins, re-measured | 7.68 | 90% |
+| band-wise, per step | 8.47 | 88% |
+| band-wise, per step, 0.75× strength | 14.38 | 72% |
+| band-wise, per step, 1.25× strength | 6.60 | 93% |
+| band-wise, per step, 1.5× strength | 7.05 | 91% |
+| band-wise, per step, re-measured | 7.10 | 91% |
+| band-wise, per step, re-measured, 1.25× strength | 6.93 | 92% |
+
+Predictions that held:
+
+- One row per step is better than four bins for the band-wise correction, by 1.12 [1.03, 1.20].
+- The band-wise per-step correction beats both published rules as ported here, by 32.09 [31.34, 32.86] (Q-Drift)
+  and 20.75 [20.17, 21.29] (per-step least-squares scale).
+- The four-bin band-wise correction, re-measured, beats the single gain at its tuned strength by
+  0.51 [0.33, 0.71]. This repeats a comparison first made after the fact on the first screen.
+
+Predictions that failed:
+
+- The measured gain is still not the best strength at per-step resolution: 1.25× is better by 1.87 [1.67, 2.10]
+  and 1.5× by 1.42 [1.09, 1.79], both beyond the margin of 1.0 fixed in advance. Coarse time bins were not the
+  reason the measured gain under-corrects.
+- Without re-measurement, the band-wise per-step correction is not better than the single gain at its tuned
+  strength (worse by 0.28 [0.09, 0.50]).
+
+What the other arms show (descriptive):
+
+- Of the three refinements, the frequency bands matter most (about 5.8 points), then re-measuring on the corrected
+  sampler (1.4 to 1.9), then the time resolution (1.1).
+- After one re-measurement, extra strength adds little: 0.17 [0.00, 0.33]. Calibrating on the uncorrected sampler's
+  trajectories explains most of the under-correction at this resolution.
+- Comparisons made after seeing the results: the re-measured per-step correction beats the tuned single gain by
+  1.08 [0.87, 1.29]; the best arm (per step, 1.25×) is still 2.89 [2.43, 3.36] above full precision.
+- The six best arms lie between 6.6 and 7.7, closer together than the margin.
+
+Limits of the comparison with published rules. Both are our ports from the papers' equations, not the authors'
+code. Q-Drift's factor is built from the part of the quantization error that the quantized output does not
+explain, so by construction it does nothing against a pure weakening of the velocity, which is most of what this
+stand-in quantizer does. The result says that this regime needs a gain correction, not that the band-wise
+correction is better than Q-Drift in general.
+
+### Second checkpoint (torchcfm OT-CFM)
+
+The same quantizer settings and sampler on the OT-CFM checkpoint, with no pilot and no re-tuning (fresh seeds,
+5,000 images per arm). The quantizer does about half as much damage here. What counts as "the findings transfer"
+was written down before the run: debias beats least squares, the band-wise per-step correction beats debias, and
+it beats both published rules. All three hold.
+
+| Arm (50 steps) | KID | Damage recovered |
+|---|---|---|
+| FP | 4.16 | |
+| Q | 20.21 | |
+| Q-Drift rule (our port) | 18.55 | 10% |
+| per-step least-squares scale, TAC-Diffusion style (our port) | 13.46 | 42% |
+| Q-step, least squares | 15.83 | 27% |
+| debias, four bins | 8.07 | 76% |
+| debias, four bins, 1.5× strength | 6.04 | 88% |
+| band-wise, four bins | 5.55 | 92% |
+| band-wise, four bins, re-measured | 5.37 | 93% |
+| band-wise, per step | 4.96 | 95% |
+| band-wise, per step, re-measured | 5.18 | 94% |
+
+- debias beats least squares by 7.72 [7.45, 8.00].
+- The band-wise per-step correction beats debias by 3.08 [2.81, 3.33], Q-Drift by 13.48 [12.92, 14.02] and the
+  per-step least-squares scale by 8.42 [7.96, 8.84].
+- Here it also beats the single gain at 1.5× strength, by 1.07 [0.93, 1.22], and ends 0.76 [0.37, 1.13] above full
+  precision. On the I-CFM checkpoint it did not beat that tuned strength without re-measurement.
+- Re-measuring does not help on this checkpoint (per step: worse by 0.23 [0.15, 0.31]; four bins: better by
+  0.17 [0.09, 0.26]). Strength variants were not run here, so whether the measured gain is the best strength on
+  this checkpoint is not known.
