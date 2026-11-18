@@ -1,0 +1,218 @@
+"""Mechanism screen on a finished study's model: controls, a strength sweep, band-wise and on-policy gain inversion.
+
+    python3 -m corrections.mechanism --study runs/cifar_w5a8 --out runs/mechanism_k50 --bank 10 --arms full
+    python3 -m corrections.mechanism --study runs/cifar_w5a8 --out runs/mechanism_k8 --bank 10 --arms sweep --steps 8
+
+--study is a directory made by corrections.study (config.json, quantized.pt, real_features.npy); its checkpoint,
+quantizer and cached activation ranges are reused, also at other step counts. Calibration noise uses seed
+1000 + bank and evaluation noise seed 3000 + bank, so a bank index that the study did not use gives fresh data.
+
+Arms
+    FP, Q                      the two samplers
+    ls, debias                 per-(time bin, channel) fits (fitting.fit_step)
+    debias_x<s>                the debias correction moved toward or past the identity (spectral.scaled)
+    FP+debias                  the debias correction applied to the full-precision model (restoration control)
+    band_debias                per-(time bin, channel, frequency band) gain inversion (spectral.fit_band)
+    debias_onpolicy, band_debias_onpolicy
+                               gains re-measured on the trajectories of the corrected sampler (one round)
+
+Stages (calibrate, generate, evaluate) skip work that is already in --out. Writes results.json and results.md.
+"""
+import argparse
+import json
+import time
+import types
+from pathlib import Path
+
+import torch
+
+from . import fitting, sampling, spectral, study as base
+from .affine import TimeBinAffine
+from .standins import evaluation as ev, torchcfm_cifar as tc
+
+ARMS = {'full': ('FP', 'Q', 'ls', 'debias', 'debias_x0.5', 'debias_x1.5', 'debias_x2', 'FP+debias', 'band_debias',
+                 'debias_onpolicy', 'band_debias_onpolicy'),
+        'sweep': ('FP', 'Q', 'ls', 'debias', 'band_debias')}
+FITTED = ('ls', 'debias', 'band_debias', 'debias_onpolicy', 'band_debias_onpolicy')
+SIZE = tc.SHAPE[-1]
+
+
+def pack(correction, log):
+    return {'kind': type(correction).__name__, 'a': correction.a.detach().cpu(), 'beta': correction.beta.detach().cpu(), 'log': log}
+
+
+def unpack(value):
+    if value['kind'] == 'BandTimeAffine':
+        return spectral.BandTimeAffine.from_coefficients(value['a'], value['beta'], SIZE)
+    return TimeBinAffine.from_coefficients(value['a'], value['beta'])
+
+
+def calibrate(study, cfg, arms, out, bank):
+    path = out / 'calibration.pt'
+    if path.exists():
+        return {k: unpack(v) for k, v in torch.load(path, weights_only=True).items()}
+    noise = sampling.noise_bank(cfg['calibration'], tc.SHAPE, 1000 + bank)
+    device = study.device
+
+    def measure(correction=None):
+        started = time.perf_counter()
+        stats = spectral.collect(study.v_fp, study.v_q, noise, cfg['steps'], cfg['batch'], device, SIZE,
+                                 correction=None if correction is None else correction.to(device))
+        return stats, time.perf_counter() - started
+
+    (step, band), seconds = measure()
+    fits = {'ls': fitting.fit_step(step, cfg['bins'], 'least_squares'), 'debias': fitting.fit_step(step, cfg['bins'], 'debias'),
+            'band_debias': spectral.fit_band(band, cfg['bins'], 'debias')}
+    for log in (fit[1] for fit in fits.values()):
+        log['calibration_seconds'] = seconds
+    for name, source in (('debias_onpolicy', 'debias'), ('band_debias_onpolicy', 'band_debias')):
+        if name in arms:
+            (step2, band2), extra = measure(fits[source][0])
+            fits[name] = (fitting.fit_step(step2, cfg['bins'], 'debias') if source == 'debias'
+                          else spectral.fit_band(band2, cfg['bins'], 'debias'))
+            fits[name][1]['calibration_seconds'] = seconds + extra
+    torch.save({k: pack(*v) for k, v in fits.items()}, path)
+    base.write(out / 'calibration.json', {k: {**v[1], 'scalars': v[0].a.numel() + v[0].beta.numel()} for k, v in fits.items()})
+    return {k: v[0] for k, v in fits.items()}
+
+
+def arm_setup(name, study, corrections):
+    if name == 'FP':
+        return study.v_fp, None
+    if name == 'Q':
+        return study.v_q, None
+    if name == 'FP+debias':
+        return study.v_fp, corrections['debias']
+    if name.startswith('debias_x'):
+        return study.v_q, spectral.scaled(corrections['debias'], float(name[len('debias_x'):]))
+    return study.v_q, corrections[name]
+
+
+def generate(study, cfg, arms, corrections, out, bank):
+    path = out / 'generate.json'
+    report = base.read(path) if path.exists() else {}
+    noise = sampling.noise_bank(cfg['evaluation'], tc.SHAPE, 3000 + bank)
+    reference = torch.load(out / 'fp.pt', weights_only=True) if (out / 'fp.pt').exists() else None
+    for name in arms:
+        if name in report:
+            continue
+        velocity, correction = arm_setup(name, study, corrections)
+        correction = None if correction is None else correction.to(study.device)
+        base.sync(study.device)
+        started = time.perf_counter()
+        x = sampling.sample(velocity, noise, cfg['steps'], cfg['batch'], study.device, correction)
+        base.sync(study.device)
+        seconds = time.perf_counter() - started
+        if not torch.isfinite(x).all():
+            raise RuntimeError(f'Non-finite samples in {name}')
+        if name == 'FP':
+            reference = x
+            torch.save(x, out / 'fp.pt')
+        row = {'seconds_per_image': seconds / len(x), 'endpoint_mse': float(((x - reference) ** 2).mean()),
+               'clipped_fraction': float((x.abs() > 1).float().mean())}
+        if name != 'FP':
+            row['bands'] = spectral.leftover_noise(x.clamp(-1, 1), reference.clamp(-1, 1), noise)
+        ev.save_pngs(tc.to_uint8(x), out / 'samples' / name)
+        report[name] = row
+        base.write(path, report)
+        print(name, json.dumps({k: v for k, v in row.items() if k != 'bands'}), flush=True)
+    return report
+
+
+def evaluate(study, cfg, arms, generated, out, bank):
+    import numpy as np
+    from cleanfid import fid
+    from scipy.stats import spearmanr
+    device = study.device
+    real = np.load(study.out / 'real_features.npy')
+    model = fid.build_feature_extractor('clean', torch.device(device), use_dataparallel=False)
+    counts = ev.bootstrap_counts(cfg['evaluation'], cfg['bootstrap'], 100 + bank, device)
+    rows, boot = {}, {}
+    for name in arms:
+        cache = out / 'samples' / f'{name}.features.npy'
+        if not cache.exists():
+            np.save(cache, ev.folder_features(out / 'samples' / name, device, model=model))
+        features = np.load(cache)
+        estimator = ev.RealMMD(features, real, device)
+        rows[name] = {'KID_x1000': 1000 * ev.kid_score(features, real), 'KID_unbiased_x1000': 1000 * estimator.value(),
+                      'FID': ev.fid_score(features, real), 'coverage': ev.coverage(features, real, device=device),
+                      **generated[name]}
+        boot[name] = np.asarray(base.batched(estimator, counts))
+        del estimator
+
+    def contrast(a, b):
+        delta = 1000 * (boot[a] - boot[b])
+        return {'contrast': f'{a} - {b}', 'delta_KID_x1000': rows[a]['KID_unbiased_x1000'] - rows[b]['KID_unbiased_x1000'],
+                'interval': ev.interval(delta)}
+
+    damage = boot['Q'] - boot['FP']
+    for name in arms:
+        if name in ('FP', 'Q', 'FP+debias'):
+            continue
+        row = rows[name]
+        row['delta_vs_Q'] = contrast(name, 'Q')
+        row['recovery'] = (rows['Q']['KID_unbiased_x1000'] - row['KID_unbiased_x1000']) / \
+                          (rows['Q']['KID_unbiased_x1000'] - rows['FP']['KID_unbiased_x1000'])
+        row['recovery_interval'] = ev.interval([(q - c) / d for q, c, d in zip(boot['Q'], boot[name], damage) if d > 0])
+    pairs = [('FP+debias', 'FP'), ('debias_x0.5', 'debias'), ('debias_x1.5', 'debias'), ('debias_x2', 'debias'),
+             ('band_debias', 'debias'), ('debias_onpolicy', 'debias'), ('band_debias_onpolicy', 'band_debias'),
+             ('debias', 'ls'), ('band_debias', 'ls')]
+    contrasts = [contrast(a, b) for a, b in pairs if a in rows and b in rows]
+    quantized = [n for n in arms if n not in ('FP', 'FP+debias')]
+    fine = [abs(rows[n]['bands'][-1]['leftover_noise']) for n in quantized]
+    rank = spearmanr(fine, [rows[n]['KID_unbiased_x1000'] for n in quantized])
+    result = {'config': cfg, 'bank': bank, 'arms': rows, 'contrasts': contrasts,
+              'damage_KID_x1000': {'value': rows['Q']['KID_unbiased_x1000'] - rows['FP']['KID_unbiased_x1000'],
+                                   'interval': ev.interval(1000 * damage)},
+              'leftover_vs_KID': {'arms': quantized, 'abs_finest_band_leftover': fine,
+                                  'spearman': float(rank.statistic), 'p_value': float(rank.pvalue)},
+              'interval': '95% percentile bootstrap over noise ids, paired across arms'}
+    base.write(out / 'results.json', result)
+    text = '| arm | KID×1000 | FID | coverage | end-point MSE | recovery [95%] | leftover noise, low → fine band |\n|---|---|---|---|---|---|---|\n'
+    for name in arms:
+        row = rows[name]
+        recovery = f"{row['recovery']:.2f} [{row['recovery_interval'][0]:.2f}, {row['recovery_interval'][1]:.2f}]" if 'recovery' in row else '-'
+        bands = ' '.join(f"{b['leftover_noise']:+.3f}" for b in row['bands']) if 'bands' in row else '-'
+        text += (f"| {name} | {row['KID_x1000']:.2f} | {row['FID']:.2f} | {row['coverage']:.3f} | {row['endpoint_mse']:.5f} | "
+                 f"{recovery} | {bands} |\n")
+    text += '\n| contrast | ΔKID×1000 | 95% interval |\n|---|---|---|\n'
+    for c in contrasts:
+        text += f"| {c['contrast']} | {c['delta_KID_x1000']:+.2f} | [{c['interval'][0]:+.2f}, {c['interval'][1]:+.2f}] |\n"
+    text += (f"\nSpearman correlation of |finest-band leftover noise| with KID over {len(quantized)} quantized-model arms: "
+             f"{rank.statistic:.3f}.\nEuler {cfg['steps']} steps, simulated W{cfg['weight_bits']}A{cfg['act_bits']}, "
+             f"{cfg['evaluation']} images per arm, calibration seed {1000 + bank}, evaluation seed {3000 + bank}.\n")
+    (out / 'results.md').write_text(text, encoding='utf-8')
+    print(text.encode('ascii', 'replace').decode())
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--study', type=Path, required=True)
+    parser.add_argument('--out', type=Path, required=True)
+    parser.add_argument('--bank', type=int, required=True)
+    parser.add_argument('--arms', choices=sorted(ARMS), default='full')
+    parser.add_argument('--steps', type=int, help='Euler steps (default: the study step count)')
+    parser.add_argument('--device', default='cuda')
+    for name in ('calibration', 'evaluation', 'batch', 'bootstrap'):
+        parser.add_argument(f'--{name}', type=int, help='override the study value (smoke tests)')
+    args = parser.parse_args()
+    study = base.Study(types.SimpleNamespace(out=args.study, device=args.device))
+    cfg = dict(study.cfg)
+    for name in ('steps', 'calibration', 'evaluation', 'batch', 'bootstrap'):
+        if getattr(args, name) is not None:
+            cfg[name] = getattr(args, name)
+    arms = ARMS[args.arms]
+    args.out.mkdir(parents=True, exist_ok=True)
+    frozen = {'study': str(args.study.resolve()), 'bank': args.bank, 'arms': list(arms), 'config': cfg,
+              'source_sha256': {p.name: base.sha256(p) for p in sorted(Path(__file__).parent.glob('*.py'))}}
+    if (args.out / 'run.json').exists() and base.read(args.out / 'run.json') != frozen:
+        raise ValueError(f'{args.out} was made with other settings or code; use a new --out')
+    base.write(args.out / 'run.json', frozen)
+    study.quantized()
+    corrections = calibrate(study, cfg, arms, args.out, args.bank)
+    generated = generate(study, cfg, arms, corrections, args.out, args.bank)
+    evaluate(study, cfg, arms, generated, args.out, args.bank)
+
+
+if __name__ == '__main__':
+    main()
