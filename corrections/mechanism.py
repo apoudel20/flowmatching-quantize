@@ -17,6 +17,11 @@ Arms
     <fit>_onpolicy             gains re-measured on the trajectories of the sampler corrected by <fit> (one round)
     <fit>_x<s>                 any fit moved toward or past the identity
     qdrift, step_scale         published per-step rules ported to this sampler (tables.fit_qdrift, fit_step_scale)
+    state_step                 band_step with a state term in every non-DC band: the quantized velocity is fitted as
+                               A * v_fp + B * x per (step, channel, band) and inverted (state.fit_state); the DC row
+                               and the offset are those of band_step
+    state_gate                 state_step where the state and the velocity are not nearly collinear
+                               (1 - rho^2 >= 0.02), no correction of the band elsewhere
 
 Stages (calibrate, generate, evaluate) skip work that is already in --out. Writes results.json and results.md.
 """
@@ -28,7 +33,7 @@ from pathlib import Path
 
 import torch
 
-from . import fitting, sampling, spectral, study as base, tables
+from . import fitting, sampling, spectral, state, study as base, tables
 from .affine import TimeBinAffine
 from .standins import evaluation as ev, torchcfm_cifar as tc
 
@@ -39,11 +44,15 @@ ARMS = {'full': ('FP', 'Q', 'ls', 'debias', 'debias_x0.5', 'debias_x1.5', 'debia
                        'band_debias_onpolicy', 'band_step', 'band_step_x0.75', 'band_step_x1.25', 'band_step_x1.5',
                        'band_step_onpolicy', 'band_step_onpolicy_x1.25', 'qdrift', 'step_scale'),
         'transfer': ('FP', 'Q', 'ls', 'debias', 'debias_x1.5', 'band_debias', 'band_debias_onpolicy', 'band_step',
-                     'band_step_onpolicy', 'qdrift', 'step_scale')}
+                     'band_step_onpolicy', 'qdrift', 'step_scale'),
+        'state': ('FP', 'Q', 'band_step', 'band_step_onpolicy', 'state_step', 'state_step_onpolicy', 'state_gate')}
+GATE = 0.02
 SIZE = tc.SHAPE[-1]
 
 
 def pack(correction, log):
+    if isinstance(correction, state.StateBandAffine):
+        return {'kind': 'StateBandAffine', 'P': correction.P.cpu(), 'R': correction.R.cpu(), 'beta': correction.beta.cpu(), 'log': log}
     out = {'kind': type(correction).__name__, 'a': correction.a.detach().cpu(), 'beta': correction.beta.detach().cpu(), 'log': log}
     if hasattr(correction, 'index'):
         out['index'] = correction.index.cpu()
@@ -52,6 +61,8 @@ def pack(correction, log):
 
 def unpack(value):
     kind = value['kind']
+    if kind == 'StateBandAffine':
+        return state.StateBandAffine(value['P'], value['R'], value['beta'], SIZE)
     if kind == 'BandTableAffine':
         return spectral.BandTableAffine.from_coefficients(value['a'], value['beta'], SIZE, index=value['index'])
     if kind == 'BandTimeAffine':
@@ -62,23 +73,34 @@ def unpack(value):
 
 
 def fitters(cfg):
-    """name -> fit(step statistics, band statistics): every closed-form fit on pairs from a quantized trajectory."""
+    """name -> fit(step, band, state statistics): every closed-form fit on pairs from a quantized trajectory."""
     bins = cfg['bins']
     every, dyadic = tables.time_index(cfg['steps'], 'step'), tables.time_index(cfg['steps'], 'dyadic')
-    return {'ls': lambda step, band: fitting.fit_step(step, bins, 'least_squares'),
-            'debias': lambda step, band: fitting.fit_step(step, bins, 'debias'),
-            'band_debias': lambda step, band: spectral.fit_band(band, bins, 'debias'),
-            'step_debias': lambda step, band: tables.fit_table(step, every, 'debias'),
-            'band_step': lambda step, band: spectral.fit_band(band, estimator='debias', index=every),
-            'band_dyadic': lambda step, band: spectral.fit_band(band, estimator='debias', index=dyadic),
-            'step_scale': lambda step, band: tables.fit_step_scale(step)}
+    band_step = lambda band: spectral.fit_band(band, estimator='debias', index=every)
+    return {'ls': lambda step, band, pair: fitting.fit_step(step, bins, 'least_squares'),
+            'debias': lambda step, band, pair: fitting.fit_step(step, bins, 'debias'),
+            'band_debias': lambda step, band, pair: spectral.fit_band(band, bins, 'debias'),
+            'step_debias': lambda step, band, pair: tables.fit_table(step, every, 'debias'),
+            'band_step': lambda step, band, pair: band_step(band),
+            'band_dyadic': lambda step, band, pair: spectral.fit_band(band, estimator='debias', index=dyadic),
+            'step_scale': lambda step, band, pair: tables.fit_step_scale(step),
+            'state_step': lambda step, band, pair: state.fit_state(pair, dc=band_step(band)[0]),
+            'state_gate': lambda step, band, pair: state.fit_state(pair, dc=band_step(band)[0], gate=GATE, fallback='identity')}
 
 
-def raw(step, band=None):
+def scalars(correction):
+    if isinstance(correction, state.StateBandAffine):
+        return correction.P.numel() + correction.R[:, :, 1:].numel() + correction.beta.numel()
+    return correction.a.numel() + correction.beta.numel()
+
+
+def raw(step, band=None, pair=None):
     """The per-step moment sums, kept so that other fits can be derived without running the models again."""
     out = {'step': dict(step.sums)}
     if band is not None:
         out.update(power=dict(band.power), mean=dict(band.mean), edges=list(band.edges))
+    if pair is not None:
+        out['state'] = dict(pair.sums)
     return out
 
 
@@ -89,25 +111,32 @@ def calibrate(study, cfg, arms, out, bank):
     noise = sampling.noise_bank(cfg['calibration'], tc.SHAPE, 1000 + bank)
     device = study.device
 
+    with_state = any(name.startswith('state_') for name in arms)
+
     def measure(correction=None):
         started = time.perf_counter()
-        stats = spectral.collect(study.v_fp, study.v_q, noise, cfg['steps'], cfg['batch'], device, SIZE,
-                                 correction=None if correction is None else correction.to(device))
+        correction = None if correction is None else correction.to(device)
+        if with_state:
+            stats = state.collect_joint(study.v_fp, study.v_q, noise, cfg['steps'], cfg['batch'], device, SIZE,
+                                        correction=correction)
+        else:
+            stats = (*spectral.collect(study.v_fp, study.v_q, noise, cfg['steps'], cfg['batch'], device, SIZE,
+                                       correction=correction), None)
         return stats, time.perf_counter() - started
 
-    fit = fitters(cfg)
-    (step, band), seconds = measure()
-    fits = {name: f(step, band) for name, f in fit.items()}
-    statistics = {'quantized': raw(step, band)}
+    fit = {name: f for name, f in fitters(cfg).items() if with_state or not name.startswith('state_')}
+    (step, band, pair), seconds = measure()
+    fits = {name: f(step, band, pair) for name, f in fit.items()}
+    statistics = {'quantized': raw(step, band, pair)}
     for log in (value[1] for value in fits.values()):
         log['calibration_seconds'] = seconds
     for name in arms:
         if name.endswith('_onpolicy'):
             source = name[:-len('_onpolicy')]
-            (step2, band2), extra = measure(fits[source][0])
-            fits[name] = fit[source](step2, band2)
+            (step2, band2, pair2), extra = measure(fits[source][0])
+            fits[name] = fit[source](step2, band2, pair2)
             fits[name][1]['calibration_seconds'] = seconds + extra
-            statistics[name] = raw(step2, band2)
+            statistics[name] = raw(step2, band2, pair2)
     if 'qdrift' in arms:
         started = time.perf_counter()
         reference = fitting.collect_step_statistics(study.v_fp, study.v_q, noise, cfg['steps'], cfg['batch'], device,
@@ -117,7 +146,7 @@ def calibrate(study, cfg, arms, out, bank):
         statistics['reference'] = raw(reference)
     torch.save(statistics, out / 'statistics.pt')
     torch.save({k: pack(*v) for k, v in fits.items()}, path)
-    base.write(out / 'calibration.json', {k: {**v[1], 'scalars': v[0].a.numel() + v[0].beta.numel()} for k, v in fits.items()})
+    base.write(out / 'calibration.json', {k: {**v[1], 'scalars': scalars(v[0])} for k, v in fits.items()})
     return {k: v[0] for k, v in fits.items()}
 
 
@@ -131,7 +160,10 @@ def arm_setup(name, study, corrections):
     if name in corrections:
         return study.v_q, corrections[name]
     source, strength = name.rsplit('_x', 1)
-    return study.v_q, spectral.scaled(corrections[source], float(strength))
+    source = corrections[source]
+    if isinstance(source, state.StateBandAffine):
+        return study.v_q, source.scaled(float(strength))
+    return study.v_q, spectral.scaled(source, float(strength))
 
 
 def generate(study, cfg, arms, corrections, out, bank):
@@ -146,7 +178,10 @@ def generate(study, cfg, arms, corrections, out, bank):
         correction = None if correction is None else correction.to(study.device)
         base.sync(study.device)
         started = time.perf_counter()
-        x = sampling.sample(velocity, noise, cfg['steps'], cfg['batch'], study.device, correction)
+        if isinstance(correction, state.StateBandAffine):
+            x = state.sample_state(velocity, noise, cfg['steps'], cfg['batch'], study.device, correction)
+        else:
+            x = sampling.sample(velocity, noise, cfg['steps'], cfg['batch'], study.device, correction)
         base.sync(study.device)
         seconds = time.perf_counter() - started
         if not torch.isfinite(x).all():
@@ -207,7 +242,9 @@ def evaluate(study, cfg, arms, generated, out, bank):
              ('band_step_x1.5', 'band_step'), ('band_step', 'debias_x1.5'), ('band_step', 'qdrift'),
              ('band_step', 'step_scale'), ('band_debias_onpolicy', 'debias_x1.5'), ('band_step_onpolicy', 'band_step'),
              ('band_dyadic', 'band_step'), ('step_debias', 'band_step'), ('band_step', 'FP'),
-             ('step_debias', 'debias'), ('band_debias_x1.5', 'band_debias'), ('band_step_onpolicy_x1.25', 'band_step_onpolicy')]
+             ('step_debias', 'debias'), ('band_debias_x1.5', 'band_debias'), ('band_step_onpolicy_x1.25', 'band_step_onpolicy'),
+             ('state_step', 'band_step'), ('state_step_onpolicy', 'band_step_onpolicy'), ('state_step_onpolicy', 'state_step'),
+             ('state_gate', 'state_step'), ('state_gate', 'band_step'), ('state_step', 'FP'), ('state_step_onpolicy', 'FP')]
     contrasts = [contrast(a, b) for a, b in pairs if a in rows and b in rows]
     quantized = [n for n in arms if n not in ('FP', 'FP+debias')]
     fine = [abs(rows[n]['bands'][-1]['leftover_noise']) for n in quantized]

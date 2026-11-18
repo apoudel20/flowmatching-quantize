@@ -13,9 +13,10 @@ Small, frozen-model corrections for a quantized flow-matching sampler, and the f
 | `study.py` | The study driver: pilot, quantize, fit, generate, latency, evaluate |
 | `spectral.py` | `BandTimeAffine` (one gain per time bin, channel and spatial-frequency band: 84 scalars), its closed-form fit, calibration on the corrected sampler's own trajectories, and the leftover-noise diagnostic |
 | `tables.py` | Time tables for the corrections (equal bins, one row per sampler step, or dyadic in steps-to-go), fits on any table, and ports of two published rules as comparison arms: Q-Drift (arXiv 2603.18095) and a per-step least-squares scale in the manner of TAC-Diffusion (arXiv 2407.03917) |
-| `mechanism.py` | Follow-up screens on a finished study's model: controls, a strength sweep, band-wise and re-measured gain inversion, per-step tables, the published rules, other step counts |
+| `state.py` | `StateBandAffine`: the band-wise correction with a second term that uses the current sampler state (two scalars per step, channel and band), its closed-form fit with an optional conditioning gate, and an Euler sampler that passes the state to the correction |
+| `mechanism.py` | Follow-up screens on a finished study's model: controls, a strength sweep, band-wise and re-measured gain inversion, per-step tables, the published rules, the state-aware correction, other step counts |
 | `standins/` | Temporary implementations of the other workstreams (see below) |
-| `tests/` | CPU tests on analytic fields (`python3 -m unittest corrections.tests.test_core corrections.tests.test_standins corrections.tests.test_spectral corrections.tests.test_tables`) |
+| `tests/` | CPU tests on analytic fields (`python3 -m unittest corrections.tests.test_core corrections.tests.test_standins corrections.tests.test_spectral corrections.tests.test_tables corrections.tests.test_state`) |
 
 ## The interface the corrections need
 
@@ -90,8 +91,9 @@ A bank index the study did not use gives fresh calibration and evaluation noise.
 per-step fits, the debias fit at other strengths, the debias fit applied to the full-precision model (a control),
 band-wise gain inversion, and both gain inversions re-measured on the corrected sampler's own trajectories.
 `--arms resolution` is the second screen: the same corrections with one row per sampler step, at several
-strengths, and the two published rules. `--arms transfer` is a shorter list for a second checkpoint. Every run
-saves its per-step moment sums (`statistics.pt`), so other tables can be fitted afterwards without a GPU.
+strengths, and the two published rules. `--arms transfer` is a shorter list for a second checkpoint. `--arms state`
+compares the state-aware correction with the band-wise per-step correction (see "State-aware correction" below).
+Every run saves its per-step moment sums (`statistics.pt`), so other tables can be fitted afterwards without a GPU.
 
 ## First results (development runs, stand-in quantizer)
 
@@ -227,3 +229,62 @@ it beats both published rules. All three hold.
 - Re-measuring does not help on this checkpoint (per step: worse by 0.23 [0.15, 0.31]; four bins: better by
   0.17 [0.09, 0.26]). Strength variants were not run here, so whether the measured gain is the best strength on
   this checkpoint is not known.
+
+### State-aware correction
+
+Every correction above rescales the quantized velocity. That is the right repair only if the quantizer weakens the
+velocity itself. If it instead weakens the model's implied noise estimate `x - t v`, or its implied image estimate
+`x + (1 - t) v`, the quantized velocity is off by a multiple of the current state `x` as well, and no gain on `v`
+alone can undo it. `state.py` fits both parts per sampler step, channel and non-DC frequency band, from the same
+paired evaluations as the other fits plus the state they were evaluated at:
+
+    F[v_q] = A * F[v_fp] + B * F[x] + residual          (least squares)
+    F[v~]  = (F[v_q] - B * F[x]) / A                    (the correction)
+
+A pure velocity gain is the case `B = 0`; a noise estimate scaled by `h` is `A = h, B = (1 - h) / t`; an image
+estimate scaled by `g` is `A = g, B = -(1 - g) / (1 - t)`. The fit does not need to be told which case applies.
+The spatial mean and the offset keep the band-wise per-step treatment. At 50 steps the table has 50 × 3 × (6 + 5)
+scales and 150 offsets, about 7 kB. On this model the fit lands close to the noise-estimate case late in sampling
+(last step: `A` 0.72 to 0.82, `B` 0.19 to 0.39).
+
+```bash
+python3 -m corrections.mechanism --study runs/cifar_w5a8 --out runs/mechanism3_k50 --bank 13 --arms state
+```
+
+Arms: `state_step` (the correction above), `state_step_onpolicy` (re-measured once on the corrected sampler's
+trajectories), `state_gate` (the state term only where state and velocity are not nearly collinear, the band left
+uncorrected elsewhere), next to `band_step` and `band_step_onpolicy`.
+
+Results so far (development runs, stand-in quantizer at W5A8, 50 Euler steps, 5,000 images per arm, 95% paired
+bootstrap intervals). These runs used a script that preceded `state.py`; its tables agree with `state.py` to 6e-8.
+KID here is the full-sample unbiased estimate, so the comparison arms differ in the second decimal from the tables
+above.
+
+| Arm | I-CFM, bank 11 | OT-CFM, bank 12 |
+|---|---|---|
+| FP | 3.73 | 4.21 |
+| Q | 42.52 | 20.09 |
+| band-wise, per step | 8.50 | 4.97 |
+| state-aware, per step | 8.02 | 4.20 |
+| band-wise, per step, re-measured | 7.13 | 5.19 |
+| state-aware, per step, re-measured | 5.92 | 4.23 |
+| band-wise, per step, 1.25× strength | 6.63 | |
+| state-aware, per step, 1.25× strength | 5.32 | 4.11 |
+| state-aware, gated | 8.86 | |
+
+- OT-CFM (criteria written before the run; both held): the state-aware correction is not worse than the band-wise
+  one (better by 0.77 [0.66, 0.87]), and after re-measurement it is better by 0.97 [0.85, 1.08]. It is level with
+  full precision without any tuning (difference −0.01 [−0.36, +0.35]).
+- I-CFM: better than the band-wise correction by 0.48 [0.33, 0.65], by 1.21 [1.04, 1.38] after re-measurement and
+  by 1.31 [1.13, 1.48] at 1.25× strength. Of the criteria written before this run, non-inferiority held; the
+  re-measured advantage was not predicted (agreement within 1.0 was), and bank 11 is also the bank on which the
+  1.25× strength was chosen and the correction was first looked at. Treat the I-CFM column as exploratory.
+- The gate costs 0.84 [0.74, 0.94] on I-CFM. It is there for models where the state term is fitted on a nearly
+  collinear pair early in sampling; this model is not one of them.
+- A repeat of the I-CFM comparison on bank 13, which no run has used, is in progress with `--arms state`. Written
+  before it started: the re-measured state-aware arm beats the re-measured band-wise arm by at least 0.5 with the
+  interval below 0 (primary); the interval of state-aware minus band-wise lies below 0; re-measurement improves the
+  state-aware arm. If the primary criterion fails, the re-measured advantage on I-CFM was a bank-11 result.
+
+As everywhere in this file, the quantizer is a stand-in and the model is one CIFAR-10 UNet. Whether the team's
+quantizer produces a distortion of this kind is not known.
