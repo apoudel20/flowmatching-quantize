@@ -65,6 +65,13 @@ def init(args):
               'quantizer_calibration': args.quantizer_calibration, 'pilot_steps': args.pilot_steps,
               'pilot_samples': args.pilot_samples, 'bootstrap': args.bootstrap,
               'traj_screen': args.traj_screen, 'traj_warm': not args.no_traj_warm}
+    if args.quantizer == 'team':          # keys only added for the team quantizer, so stand-in configs are unchanged
+        from quantization import QuantConfig
+        if not args.quant_config:
+            raise ValueError('--quantizer team needs --quant-config <json>')
+        quant = QuantConfig.from_json(Path(args.quant_config))
+        config.update(quantizer='team', quant_config=quant.to_json(), weight_bits=quant.weight_bits,
+                      act_bits=quant.act_bits, weight_clip=quant.weight_clip)
     path = args.out / 'config.json'
     if path.exists() and read(path) != config:
         raise ValueError(f'{path} differs from the requested configuration; use a new --out')
@@ -86,6 +93,8 @@ class Study:
         """The simulated quantized model at the study step count (cached clipping ranges) or, for the pilot, at
         another step count (calibrated on the fly, not saved)."""
         cfg = self.cfg
+        if cfg.get('quantizer', 'standin') == 'team':
+            return self._team_quantized(steps, save)
         q = fake_quant.quantize(self.fp, cfg['weight_bits'], cfg['act_bits'], cfg['weight_clip'])
         v_q = tc.velocity(q)
         path = self.out / 'quantized.pt'
@@ -106,6 +115,28 @@ class Study:
         if steps is None:
             self.q, self.v_q = q, v_q
         return q, v_q
+
+    def _team_quantized(self, steps, save):
+        """The team quantizer (quantization/): built once at the study step count and stored as a packed file,
+        or, for the pilot, calibrated at another step count on the fly and not saved."""
+        import quantization
+        path = self.out / 'quantized.qfm'
+        if steps is None and path.exists():
+            q = quantization.load(self.fp, path, self.device)
+        else:
+            qcfg = quantization.QuantConfig.from_json(self.cfg['quant_config'])
+            qcfg.calib_steps = steps or self.cfg['steps']
+            started = time.perf_counter()
+            q = quantization.build(self.fp, qcfg, self.device, self.cfg['batch'], log=lambda *_: None)
+            if steps is None and save:
+                info = q.save(path)
+                report = q.manifest()
+                report.update(calibration_seconds=time.perf_counter() - started, packed_file_bytes=info['measured_bytes'],
+                              steps=self.cfg['steps'], build_seconds=q.report['seconds'])
+                write(self.out / 'quantizer_manifest.json', report)
+        if steps is None:
+            self.q, self.v_q = q, q.velocity
+        return q, q.velocity
 
     def corrections(self, fit):
         out = {}
@@ -439,6 +470,8 @@ def main():
     group.add_argument('--weight-bits', type=int, default=4)
     group.add_argument('--act-bits', type=int, default=8)
     group.add_argument('--weight-clip', choices=['max', 'mse'], default='mse')
+    group.add_argument('--quantizer', choices=['standin', 'team'], default='standin')
+    group.add_argument('--quant-config', help='QuantConfig JSON for --quantizer team (see quantization/README.md)')
     group.add_argument('--bins', type=int, default=4)
     group.add_argument('--calibration', type=int, default=1024)
     group.add_argument('--validation', type=int, default=2048)

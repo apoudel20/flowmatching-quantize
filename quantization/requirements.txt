@@ -1,0 +1,9 @@
+# Versions this workstream was run with (Windows, RTX 4070 Ti, CUDA driver 13.x).
+# Install torch first from the CUDA index, e.g.
+#   pip install torch==2.11.0 torchvision==0.26.0 --index-url https://download.pytorch.org/whl/cu128
+torchcfm==1.0.7
+clean-fid==0.1.35
+# clean-fid 0.1.35 calls scipy.linalg.sqrtm(..., disp=False); scipy 1.16+ removed `disp`, so FID crashes there.
+scipy>=1.11,<1.16
+numpy==2.4.6
+pillow==13.0.0
