@@ -112,6 +112,17 @@ class StateFit(unittest.TestCase):
         halfway = correction.scaled(0.5)(v, x, 3)
         self.assertLess(float((halfway - 0.5 * (v + correction(v, x, 3))).abs().max()), 1e-5)
 
+    def test_scaled_bands_only_keeps_the_dc_row_and_the_offset(self):
+        correction, _ = state.fit_state(collect(weak_data_prediction))
+        correction.beta += 0.01                                         # a nonzero offset to keep
+        for s in (0.0, 1.0, 2.5):
+            banded, plain = correction.scaled(s, bands_only=True), correction.scaled(s)
+            self.assertTrue(torch.equal(banded.P[..., 0], correction.P[..., 0]))
+            self.assertTrue(torch.equal(banded.beta, correction.beta))
+            self.assertTrue(torch.equal(banded.P[..., 1:], plain.P[..., 1:]))
+            self.assertTrue(torch.equal(banded.R, plain.R))
+        self.assertTrue(torch.equal(correction.scaled(1.0, bands_only=True).P, correction.P))
+
 
 class JointCollection(unittest.TestCase):
     def test_joint_pass_matches_the_separate_collectors(self):

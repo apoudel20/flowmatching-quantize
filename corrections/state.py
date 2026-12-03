@@ -60,9 +60,13 @@ class StateBandAffine(torch.nn.Module):
         r = torch.einsum('ck,khw->chw', self.R[k], self.masks)
         return torch.fft.ifft2(torch.fft.fft2(v) * p - torch.fft.fft2(x) * r).real + self.beta[k].view(1, -1, 1, 1)
 
-    def scaled(self, strength):
-        """The correction moved toward (strength < 1) or past (strength > 1) the identity."""
-        return StateBandAffine(1 + strength * (self.P - 1), strength * self.R, strength * self.beta, self.size, self.edges)
+    def scaled(self, strength, bands_only=False):
+        """The correction moved toward (strength < 1) or past (strength > 1) the identity. bands_only keeps the DC
+        row (a velocity-only gain) and the offset as fitted and moves the radial-band rows only."""
+        inverse, beta = 1 + strength * (self.P - 1), strength * self.beta
+        if bands_only:
+            inverse[..., 0], beta = self.P[..., 0], self.beta
+        return StateBandAffine(inverse, strength * self.R, beta, self.size, self.edges)
 
 
 def with_state(correction):

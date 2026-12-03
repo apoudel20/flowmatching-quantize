@@ -3,8 +3,9 @@
     python3 -m corrections.mechanism --study runs/cifar_w5a8 --out runs/mechanism_k50 --bank 10 --arms full
     python3 -m corrections.mechanism --study runs/cifar_w5a8 --out runs/mechanism_k8 --bank 10 --arms sweep --steps 8
 
---study is a directory made by corrections.study (config.json, quantized.pt, real_features.npy); its checkpoint,
-quantizer and cached activation ranges are reused, also at other step counts. Calibration noise uses seed
+--study is a directory made by corrections.study (config.json, real_features.npy, and quantized.pt for the stand-in
+quantizer or quantized.qfm for the team quantizer); its checkpoint and quantized model (Study.quantized) are
+reused, also at other step counts. Calibration noise uses seed
 1000 + bank and evaluation noise seed 3000 + bank, so a bank index that the study did not use gives fresh data.
 
 Arms
@@ -22,18 +23,25 @@ Arms
                                and the offset are those of band_step
     state_gate                 state_step where the state and the velocity are not nearly collinear
                                (1 - rho^2 >= 0.02), no correction of the band elsewhere
+    <state fit>_zero, _two     the state-aware fit with its band rows moved to a closed-loop strength
+                               (strength.sweep on the first 256 calibration noises, strengths 0 .. 4): _zero where the
+                               band-mean leftover noise of the end states reaches 0, _two at the first of that and
+                               "band-mean signal gain reaches 1"; a suffix _n<count> runs the sweep on the first
+                               <count> calibration noises instead (state_step_two_n32); the fit may be an
+                               on-policy one (state_step_onpolicy_two_n32)
 
 Stages (calibrate, generate, evaluate) skip work that is already in --out. Writes results.json and results.md.
 """
 import argparse
 import json
+import re
 import time
 import types
 from pathlib import Path
 
 import torch
 
-from . import fitting, sampling, spectral, state, study as base, tables
+from . import fitting, sampling, spectral, state, strength, study as base, tables
 from .affine import TimeBinAffine
 from .standins import evaluation as ev, torchcfm_cifar as tc
 
@@ -45,8 +53,15 @@ ARMS = {'full': ('FP', 'Q', 'ls', 'debias', 'debias_x0.5', 'debias_x1.5', 'debia
                        'band_step_onpolicy', 'band_step_onpolicy_x1.25', 'qdrift', 'step_scale'),
         'transfer': ('FP', 'Q', 'ls', 'debias', 'debias_x1.5', 'band_debias', 'band_debias_onpolicy', 'band_step',
                      'band_step_onpolicy', 'qdrift', 'step_scale'),
-        'state': ('FP', 'Q', 'band_step', 'band_step_onpolicy', 'state_step', 'state_step_onpolicy', 'state_gate')}
+        'state': ('FP', 'Q', 'band_step', 'band_step_onpolicy', 'state_step', 'state_step_onpolicy', 'state_gate'),
+        'strength': ('FP', 'Q', 'band_step', 'state_step', 'state_step_onpolicy', 'state_step_zero', 'state_step_two'),
+        'steps': ('FP', 'Q', 'band_step', 'state_step', 'state_step_onpolicy', 'state_step_zero', 'state_step_two',
+                  'state_step_two_n32'),
+        'ladder': ('FP', 'Q', 'band_step', 'state_step', 'state_step_onpolicy', 'state_step_zero', 'state_step_two',
+                   'state_step_two_n32', 'state_step_onpolicy_two_n32')}
 GATE = 0.02
+RULE_NOISES, RULE_GRID = 256, (0, 0.5, 1, 1.5, 2, 2.5, 3, 3.5, 4)
+RULE_ARM = re.compile(r'(.+)_(zero|two)(?:_n(\d+))?')
 SIZE = tc.SHAPE[-1]
 
 
@@ -137,6 +152,21 @@ def calibrate(study, cfg, arms, out, bank):
             fits[name] = fit[source](step2, band2, pair2)
             fits[name][1]['calibration_seconds'] = seconds + extra
             statistics[name] = raw(step2, band2, pair2)
+    sweeps = {}
+    for name in arms:
+        match = RULE_ARM.fullmatch(name)
+        if match:
+            source, rule, count = match[1], match[2], int(match[3] or RULE_NOISES)
+            if (source, count) not in sweeps:
+                started = time.perf_counter()
+                rows = strength.sweep(study.v_fp, study.v_q, fits[source][0], noise[:count], cfg['steps'],
+                                      cfg['batch'], device, RULE_GRID)
+                sweeps[source, count] = rows, time.perf_counter() - started
+            rows, extra = sweeps[source, count]
+            choice = strength.choose(rows, two_sided=rule == 'two')
+            fits[name] = (fits[source][0].scaled(choice['strength'], bands_only=True),
+                          {'method': f'{source} at a closed-loop strength, band rows only', 'rule': choice, 'sweep': rows,
+                           'rule_noises': count, 'calibration_seconds': fits[source][1]['calibration_seconds'] + extra})
     if 'qdrift' in arms:
         started = time.perf_counter()
         reference = fitting.collect_step_statistics(study.v_fp, study.v_q, noise, cfg['steps'], cfg['batch'], device,
@@ -244,7 +274,13 @@ def evaluate(study, cfg, arms, generated, out, bank):
              ('band_dyadic', 'band_step'), ('step_debias', 'band_step'), ('band_step', 'FP'),
              ('step_debias', 'debias'), ('band_debias_x1.5', 'band_debias'), ('band_step_onpolicy_x1.25', 'band_step_onpolicy'),
              ('state_step', 'band_step'), ('state_step_onpolicy', 'band_step_onpolicy'), ('state_step_onpolicy', 'state_step'),
-             ('state_gate', 'state_step'), ('state_gate', 'band_step'), ('state_step', 'FP'), ('state_step_onpolicy', 'FP')]
+             ('state_gate', 'state_step'), ('state_gate', 'band_step'), ('state_step', 'FP'), ('state_step_onpolicy', 'FP'),
+             ('state_step_zero', 'state_step'), ('state_step_two', 'state_step'), ('state_step_zero', 'state_step_onpolicy'),
+             ('state_step_two', 'state_step_onpolicy'), ('state_step_two', 'state_step_zero'), ('state_step_zero', 'FP'),
+             ('state_step_two', 'FP'), ('state_step_two_n32', 'state_step'), ('state_step_two_n32', 'state_step_onpolicy'),
+             ('state_step_two_n32', 'state_step_two'), ('state_step_two_n32', 'FP'),
+             ('state_step_onpolicy_two_n32', 'state_step'), ('state_step_onpolicy_two_n32', 'state_step_onpolicy'),
+             ('state_step_onpolicy_two_n32', 'state_step_two_n32'), ('state_step_onpolicy_two_n32', 'FP')]
     contrasts = [contrast(a, b) for a, b in pairs if a in rows and b in rows]
     quantized = [n for n in arms if n not in ('FP', 'FP+debias')]
     fine = [abs(rows[n]['bands'][-1]['leftover_noise']) for n in quantized]
@@ -267,7 +303,8 @@ def evaluate(study, cfg, arms, generated, out, bank):
     for c in contrasts:
         text += f"| {c['contrast']} | {c['delta_KID_x1000']:+.2f} | [{c['interval'][0]:+.2f}, {c['interval'][1]:+.2f}] |\n"
     text += (f"\nSpearman correlation of |finest-band leftover noise| with KID over {len(quantized)} quantized-model arms: "
-             f"{rank.statistic:.3f}.\nEuler {cfg['steps']} steps, simulated W{cfg['weight_bits']}A{cfg['act_bits']}, "
+             f"{rank.statistic:.3f}.\nEuler {cfg['steps']} steps, simulated W{cfg['weight_bits']}A{cfg['act_bits']} "
+             f"({cfg.get('quantizer', 'standin')} quantizer), "
              f"{cfg['evaluation']} images per arm, calibration seed {1000 + bank}, evaluation seed {3000 + bank}.\n")
     (out / 'results.md').write_text(text, encoding='utf-8')
     print(text.encode('ascii', 'replace').decode())
