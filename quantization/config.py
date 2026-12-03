@@ -15,6 +15,7 @@ import torch
 
 SCOPES = ('convs', 'convs+attn', 'all')
 ALWAYS_FP = ('input_blocks.0.0', 'out.2')
+OVERRIDE_KEYS = ('act_bits', 'act_time_bins', 'act_range', 'act_percentile', 'act_symmetric')
 
 
 @dataclass
@@ -39,6 +40,7 @@ class QuantConfig:
     # layers
     scope: str = 'convs'
     keep: list = field(default_factory=list)
+    layer_overrides: dict = field(default_factory=dict)
     # calibration (seeds are disjoint from the correction study's banks)
     calib_samples: int = 256
     calib_steps: int = 50
@@ -53,10 +55,29 @@ class QuantConfig:
             raise ValueError('weight_method must be rtn|gptq and weight_clip max|mse')
         if self.act_range not in ('minmax', 'percentile', 'mse'):
             raise ValueError('act_range must be minmax|percentile|mse')
-        for bits in (self.weight_bits, self.act_bits):
-            if bits is not None and not 2 <= bits <= 8:
-                raise ValueError('bit widths must be in 2..8 or None')
+        if self.weight_bits is not None and not 2 <= self.weight_bits <= 8:
+            raise ValueError('weight_bits must be in 2..8 or None')
+        if self.act_bits is not None and not 2 <= self.act_bits <= 16:
+            raise ValueError('act_bits must be in 2..16 or None')
+        if self.act_time_bins < 1:
+            raise ValueError('act_time_bins must be at least 1')
         self.keep = list(self.keep)
+        self.layer_overrides = {str(k): dict(v) for k, v in self.layer_overrides.items()}
+        for name, ov in self.layer_overrides.items():
+            unknown = set(ov) - set(OVERRIDE_KEYS)
+            if unknown:
+                raise ValueError(f'layer_overrides[{name}] has unknown keys {sorted(unknown)}')
+            if ov.get('act_bits') is not None and not 2 <= ov['act_bits'] <= 16:
+                raise ValueError(f'layer_overrides[{name}] act_bits must be in 2..16 or None')
+            if 'act_time_bins' in ov and ov['act_time_bins'] < 1:
+                raise ValueError(f'layer_overrides[{name}] act_time_bins must be at least 1')
+            if 'act_range' in ov and ov['act_range'] not in ('minmax', 'percentile', 'mse'):
+                raise ValueError(f'layer_overrides[{name}] act_range must be minmax|percentile|mse')
+
+    def layer_act(self, name):
+        ov = self.layer_overrides.get(name, {})
+        return {k: ov[k] if k in ov else getattr(self, k)
+                for k in ('act_bits', 'act_symmetric', 'act_time_bins', 'act_range', 'act_percentile')}
 
     def to_json(self):
         return asdict(self)
@@ -115,4 +136,7 @@ def selected(net, cfg):
     unknown = set(cfg.keep) - {n for n, _ in weight_layers(net)}
     if unknown:
         raise ValueError(f'keep names layers that do not exist: {sorted(unknown)}')
+    unknown_ov = set(cfg.layer_overrides) - set(out)
+    if unknown_ov:
+        raise ValueError(f'layer_overrides names layers that are not quantized: {sorted(unknown_ov)}')
     return out

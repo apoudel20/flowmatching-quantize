@@ -18,7 +18,7 @@ def code_range(bits, symmetric):
     return 2 ** bits - 1, None
 
 
-def _params(lo, hi, bits, symmetric):
+def _params(lo, hi, bits, symmetric, fp16_scale=True):
     """Scale (FP16-representable, held in FP32) and zero point (integer-valued FP32) for ranges [lo, hi]."""
     cmax, fixed = code_range(bits, symmetric)
     if symmetric:
@@ -26,7 +26,9 @@ def _params(lo, hi, bits, symmetric):
     else:
         lo, hi = lo.clamp(max=0), hi.clamp(min=0)          # zero stays exactly representable
         scale = (hi - lo) / cmax
-    scale = scale.clamp_min(1e-7).half().float()
+    scale = scale.clamp_min(1e-7)
+    if fp16_scale:
+        scale = scale.half().float()
     if symmetric:
         zero = torch.full_like(scale, float(fixed))
     else:
@@ -139,10 +141,11 @@ class Bin:
     """Shared time-bin index, set by the model wrapper from the t of each velocity call."""
 
     def __init__(self, bins):
-        self.bins, self.index = bins, 0
+        self.bins, self.index, self.t = bins, 0, None
 
     def set(self, t):
-        self.index = min(int(float(t) * self.bins), self.bins - 1)
+        self.t = float(t)
+        self.index = max(0, min(int(self.t * self.bins + 1e-12), self.bins - 1))
 
 
 class ActQuant(torch.nn.Module):
@@ -162,7 +165,11 @@ class ActQuant(torch.nn.Module):
         self.hi = [float('-inf')] * bins
 
     def forward(self, x):
-        j = self.timer.index
+        if self.timer.t is not None:
+            nbins = self.scale.numel()
+            j = max(0, min(int(self.timer.t * nbins + 1e-12), nbins - 1))
+        else:
+            j = self.timer.index
         if self.mode == 'observe':
             flat = x.detach().flatten()
             self.lo[j], self.hi[j] = min(self.lo[j], float(flat.min())), max(self.hi[j], float(flat.max()))
@@ -191,7 +198,7 @@ class ActQuant(torch.nn.Module):
                 lo, hi = _quantile(v, 1 - percentile / 100), _quantile(v, percentile / 100)
             elif method == 'mse':
                 lo, hi = self._mse_range(v, lo, hi, grid)
-            s, z = _params(lo.reshape(1), hi.reshape(1), self.bits, self.symmetric)
+            s, z = _params(lo.reshape(1), hi.reshape(1), self.bits, self.symmetric, fp16_scale=(self.bits <= 8))
             self.scale[j], self.zero[j] = s[0], z[0]
             q = decode(encode(v, s[0], z[0], self.cmax), s[0], z[0])
             step, zp = float(s[0]), float(z[0])
@@ -212,7 +219,7 @@ class ActQuant(torch.nn.Module):
             pairs = [(a * lo, b * hi) for a in fractions for b in fractions]
         best, err = (lo, hi), float('inf')
         for a, b in pairs:
-            s, z = _params(a.reshape(1), b.reshape(1), self.bits, self.symmetric)
+            s, z = _params(a.reshape(1), b.reshape(1), self.bits, self.symmetric, fp16_scale=(self.bits <= 8))
             e = float(((decode(encode(v, s[0], z[0], self.cmax), s[0], z[0]) - v) ** 2).mean())
             if e < err:
                 best, err = (a, b), e

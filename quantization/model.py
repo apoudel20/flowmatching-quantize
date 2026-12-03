@@ -155,20 +155,25 @@ def build(fp_net, cfg, device='cuda', batch=128, calib_noise=None, steps=None, h
             packed[name] = {k: res[k].cpu() for k in ('codes', 'scale', 'zero')}
         report['seconds']['weights'] = time.perf_counter() - started
     generator = torch.Generator(device=device).manual_seed(cfg.calib_seed + 1)
+    any_act = False
     for name in names:
         act = None
-        if cfg.act_bits is not None:
-            act = core.ActQuant(cfg.act_bits, cfg.act_symmetric, cfg.act_time_bins, timer, cfg.reservoir,
+        la = cfg.layer_act(name)
+        if la['act_bits'] is not None:
+            act = core.ActQuant(la['act_bits'], la['act_symmetric'], la['act_time_bins'], timer, cfg.reservoir,
                                 generator).to(device)
+            any_act = True
         _replace(net, name, QuantLayer(modules[name], act))
     model = QuantizedUNet(net, cfg, names, packed, timer, report)
-    if cfg.act_bits is not None:
+    if any_act:
         started = time.perf_counter()
         model.act_mode('observe')
         for i in range(0, len(noise), cfg.calib_batch):
             euler(model.velocity, noise[i:i + cfg.calib_batch].to(device), steps)
         for name, layer in model.layers().items():
-            report['activations'][name] = layer.act.finish(cfg.act_range, cfg.act_percentile)
+            if layer.act is not None:
+                la = cfg.layer_act(name)
+                report['activations'][name] = layer.act.finish(la['act_range'], la['act_percentile'])
         report['seconds']['activations'] = time.perf_counter() - started
     return model.eval()
 
