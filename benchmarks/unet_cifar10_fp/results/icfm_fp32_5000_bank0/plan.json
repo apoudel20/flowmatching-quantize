@@ -1,0 +1,33 @@
+{
+  "architecture": {
+    "attention_resolutions": "16",
+    "channel_mult": [
+      1,
+      2,
+      2,
+      2
+    ],
+    "dim": [
+      3,
+      32,
+      32
+    ],
+    "dropout": 0.1,
+    "num_channels": 128,
+    "num_head_channels": 64,
+    "num_heads": 4,
+    "num_res_blocks": 2
+  },
+  "batch_size": 128,
+  "checkpoint_sha256_expected": null,
+  "checkpoint_url": "https://github.com/atong01/conditional-flow-matching/releases/download/1.0.4/cfm_cifar10_weights_step_400000.pt",
+  "model": "icfm",
+  "noise_seed": 3000,
+  "precision": "FP32 (TF32 disabled)",
+  "preprocessing": "clamp [-1,1]; (x*127.5+127.5).round().uint8; RGB 32x32 PNG",
+  "reference": "CIFAR-10 test, 10000 RGB 32x32 PNGs",
+  "sampler": "Euler: x += v(x, k/K)/K",
+  "samples": 5000,
+  "schema": 1,
+  "steps": 50
+}

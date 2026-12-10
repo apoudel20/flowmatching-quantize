@@ -1,0 +1,2 @@
+Model,Method,Precision,N,Steps,FID_real,KID_x1000_real,Coverage_real,sampler_seconds_per_image_mean,peak_allocated_GiB
+TorchCFM ICFM UNet,full_precision,FP32 (TF32 disabled),5000,50,12.403931432168974,3.469255520030856,0.7739,0.05091541739440002,3.7834959030151367

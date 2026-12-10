@@ -1,0 +1,25 @@
+{
+  "architecture": {
+    "attention_resolutions": "16",
+    "channel_mult": [
+      1,
+      2,
+      2,
+      2
+    ],
+    "dim": [
+      3,
+      32,
+      32
+    ],
+    "dropout": 0.1,
+    "num_channels": 128,
+    "num_head_channels": 64,
+    "num_heads": 4,
+    "num_res_blocks": 2
+  },
+  "checkpoint_sha256": "1a1b172d8c2101853d80173f912f3a37abda840fcf4695d4b4a08332b6f2d223",
+  "model": "icfm",
+  "source_url": "https://github.com/atong01/conditional-flow-matching/releases/download/1.0.4/cfm_cifar10_weights_step_400000.pt",
+  "weights": "ema_model"
+}

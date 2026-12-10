@@ -1,0 +1,50 @@
+{
+  "environment": {
+    "cuda_build": "12.8",
+    "cuda_capability": [
+      8,
+      0
+    ],
+    "gpu": "NVIDIA A100-SXM4-40GB",
+    "packages": {
+      "Pillow": "13.0.0",
+      "clean-fid": "0.1.35",
+      "numpy": "2.4.6",
+      "scipy": "1.15.3",
+      "torch": "2.11.0+cu128",
+      "torchcfm": "1.0.7",
+      "torchvision": "0.26.0+cu128"
+    },
+    "platform": "Linux-5.14.0-687.24.1.el9_8.x86_64-x86_64-with-glibc2.35",
+    "python": "3.12.16 (main, Oct 26 2026, 11:37:43) [GCC 15.3.0]"
+  },
+  "implementation_hash": "2657bd045b05113f593ac7926881c92f90f9b665263cf33048bf8fa93b309d12",
+  "model": {
+    "architecture": {
+      "attention_resolutions": "16",
+      "channel_mult": [
+        1,
+        2,
+        2,
+        2
+      ],
+      "dim": [
+        3,
+        32,
+        32
+      ],
+      "dropout": 0.1,
+      "num_channels": 128,
+      "num_head_channels": 64,
+      "num_heads": 4,
+      "num_res_blocks": 2
+    },
+    "checkpoint_sha256": "1a1b172d8c2101853d80173f912f3a37abda840fcf4695d4b4a08332b6f2d223",
+    "model": "icfm",
+    "source_url": "https://github.com/atong01/conditional-flow-matching/releases/download/1.0.4/cfm_cifar10_weights_step_400000.pt",
+    "weights": "ema_model"
+  },
+  "noise_sha256": "76394503d8cd880140843dcb8112c40cccd3fab1af38b356bbfe3926127dd573",
+  "plan_hash": "33268fc261acaefdc190ff4311c790686a68b822f4620fd7e523ea243995a099",
+  "reference_hash": "9ac0f77347b3b6d2ef894230632940c2e02ca12aa42edc78fc505026e4a28c8f"
+}

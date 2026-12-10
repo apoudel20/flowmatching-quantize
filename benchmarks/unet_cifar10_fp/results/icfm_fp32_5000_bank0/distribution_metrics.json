@@ -1,0 +1,34 @@
+{
+  "FID": 12.403931432168974,
+  "KID": 0.003469255520030856,
+  "KID_max_subset_size": 1000,
+  "KID_numpy_seed": 0,
+  "KID_subsets": 100,
+  "KID_x1000": 3.469255520030856,
+  "checkpoint_sha256": "1a1b172d8c2101853d80173f912f3a37abda840fcf4695d4b4a08332b6f2d223",
+  "coverage": 0.7739,
+  "coverage_k": 5,
+  "generated_count": 5000,
+  "metric_environment": {
+    "packages": {
+      "Pillow": "13.0.0",
+      "clean-fid": "0.1.35",
+      "numpy": "2.4.6",
+      "scipy": "1.15.3",
+      "torch": "2.11.0+cu128",
+      "torchcfm": "1.0.7",
+      "torchvision": "0.26.0+cu128"
+    },
+    "platform": "Linux-5.14.0-687.24.1.el9_8.x86_64-x86_64-with-glibc2.35",
+    "python": "3.12.16 (main, Oct 26 2026, 11:37:43) [GCC 15.3.0]"
+  },
+  "metric_mode": "Clean-FID clean / InceptionV3",
+  "peak_allocated_GiB": 3.7834959030151367,
+  "peak_reserved_GiB": 6.734375,
+  "plan_hash": "33268fc261acaefdc190ff4311c790686a68b822f4620fd7e523ea243995a099",
+  "preprocessing": "clamp [-1,1]; (x*127.5+127.5).round().uint8; RGB 32x32 PNG",
+  "reference": "CIFAR-10 test, 10000 RGB 32x32 PNGs",
+  "reference_count": 10000,
+  "sampler_seconds_per_image_mean": 0.05091541739440002,
+  "timed_sampler_GPU_hours": 0.07071585749222224
+}

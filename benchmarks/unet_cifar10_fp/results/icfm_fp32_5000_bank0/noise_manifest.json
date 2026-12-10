@@ -1,0 +1,23 @@
+{
+  "generation_environment": {
+    "packages": {
+      "Pillow": "13.0.0",
+      "clean-fid": "0.1.35",
+      "numpy": "2.4.6",
+      "scipy": "1.15.3",
+      "torch": "2.11.0+cu128",
+      "torchcfm": "1.0.7",
+      "torchvision": "0.26.0+cu128"
+    },
+    "platform": "Linux-5.14.0-687.24.1.el9_8.x86_64-x86_64-with-glibc2.35",
+    "python": "3.12.16 (main, Oct 26 2026, 11:37:43) [GCC 15.3.0]"
+  },
+  "seed": 3000,
+  "sha256": "76394503d8cd880140843dcb8112c40cccd3fab1af38b356bbfe3926127dd573",
+  "shape": [
+    5000,
+    3,
+    32,
+    32
+  ]
+}

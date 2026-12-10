@@ -1,0 +1,7 @@
+# Match the team's UNet dependency family; resolve/freeze the full environment at setup.
+torchcfm==1.0.7
+clean-fid==0.1.35
+# Clean-FID calls scipy.linalg.sqrtm(..., disp=False).
+scipy>=1.11,<1.16
+numpy==2.4.6
+Pillow==13.0.0
