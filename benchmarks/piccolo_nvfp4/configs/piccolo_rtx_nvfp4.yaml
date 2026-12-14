@@ -1,0 +1,55 @@
+checkpoint:
+  repo_id: antonioagostino/piccolo-flow-matching
+  filename: dit/step_0098000.pt
+  revision: 8041b4d04f2b97872c9cedbe1029c88242352837
+
+reference:
+  seed: 67
+  solver: euler
+  num_samples: 50000
+  steps: 50
+  guidance: 0.0
+  batch_size: 250
+  fid_batch_size: 100
+  fid_workers: 0
+  grid_per_class: 10
+  reported_fid: 8.83
+  reported_fid_std: 0.04
+
+folded_study:
+  profile_operators: true
+  guidance: 0.0
+  seed: 67
+  batch_size: 80
+  fid_batch_size: 100
+  fid_workers: 0
+  grid_per_class: 10
+  timing_repetitions: 3
+  activation_scaling: dynamic
+  compute_dtype: fp16
+  compile_mode: reduce-overhead
+  num_samples: 50000
+  solver: euler
+  steps: 50
+  calibration:
+    batch_size: 16
+    snapshots: 6
+    frequency_boundaries: [4, 12]
+    bandwidth_multipliers: [0.25, 1.0, 4.0]
+    seed: 42
+    held_out_seed: 43
+  activation_search:
+    rollout_steps: 4
+    e4m3_max: 256
+    error_metric: MSE
+    families: [linear, linear_out, output_proj]
+    folded_mlp:
+      balance_powers: [0.0, 0.25, 0.5]
+      max_scale_factor: 2.0
+    fp8_max_fraction: 0.05
+  gemm_backend: auto
+  torch_fidelity:
+    cache_dir: /cache/torch_fidelity/piccolo
+    kid_subsets: 100
+    kid_subset_size: 1000
+  output_filter_strengths: [0.125]
