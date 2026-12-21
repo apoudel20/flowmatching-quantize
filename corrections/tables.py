@@ -20,7 +20,7 @@ from .affine import TimeBinAffine
 def time_index(steps, kind='uniform', bins=4):
     """Row of each sampler step k (t_k = k / steps).
 
-    uniform   equal time bins (the roadmap's parameterization)
+    uniform   equal time bins
     step      one row per step
     dyadic    rows that halve toward the end: 1 step to go, 2-3, 4-7, 8-15, ...
     """

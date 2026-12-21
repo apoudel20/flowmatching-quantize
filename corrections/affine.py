@@ -1,4 +1,4 @@
-"""The roadmap's correction parameterizations: tiny affine maps with frozen model weights.
+"""Small affine maps with frozen model weights.
 
     TimeBinAffine   v_corrected = a[j(t), c] * v_quantized + beta[j(t), c]      (Q-step and Q-traj share it)
     FinalAffine     x_corrected = a[c] * x_final + beta[c]                      (Q-final)

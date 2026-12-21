@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The roadmap's five-condition study on a pretrained CIFAR-10 flow-matching checkpoint. See corrections/README.md.
+"""Paired correction study on a pretrained CIFAR-10 flow-matching checkpoint. See corrections/README.md.
 
     python3 -m corrections.study init     --out RUN --checkpoint CKPT --real REAL_PNG_DIR --steps K [...]
     python3 -m corrections.study pilot    --out RUN        FP and Q quality at several step counts (choose K0)
@@ -9,7 +9,7 @@
     python3 -m corrections.study latency  --out RUN        paired sampler-latency overhead of the corrections
     python3 -m corrections.study evaluate --out RUN        metrics, paired intervals, tables
 
-Noise banks are disjoint by seed: quantizer calibration 500, fit calibration 1000 + i, validation 2000,
+Noise banks are disjoint by seed: quantizer calibration from config (500 for stand-in), fit calibration 1000 + i, validation 2000,
 evaluation 3000 + b, pilot 4000. Stages skip work that is already on disk; the configuration is frozen by init.
 """
 import argparse
@@ -351,7 +351,10 @@ def evaluate(args):
     for b in banks:
         base = study.out / 'samples' / f'bank{b}'
         generated = read(base / 'generate.json')
-        names = [n for n in MAIN + EXTRA if n in generated['conditions']]
+        conditions = generated['conditions']
+        if (base / 'variants.json').exists():
+            conditions.update(read(base / 'variants.json'))
+        names = ['FP', *(name for name in conditions if name != 'FP')]
         counts = ev.bootstrap_counts(generated['samples'], cfg['bootstrap'], 100 + b, device)
         features, rows, real_boot, fp_boot = {}, {}, {}, {}
         for name in names:
@@ -359,11 +362,14 @@ def evaluate(args):
             if not cache.exists():
                 np.save(cache, ev.folder_features(base / name, device, model=model))
             features[name] = np.load(cache)
+            if len(features[name]) != generated['samples']:
+                raise ValueError(f"Wrong feature count in {cache}. Check the generated PNGs and cached features.")
             rows[name] = {'KID_x1000': 1000 * ev.kid_score(features[name], real), 'FID': ev.fid_score(features[name], real),
-                          'coverage': ev.coverage(features[name], real, device=device), **generated['conditions'][name]}
+                          'coverage': ev.coverage(features[name], real, device=device), **conditions[name]}
             estimator = ev.RealMMD(features[name], real, device)
             rows[name]['KID_unbiased_x1000'] = 1000 * estimator.value()
             real_boot[name] = batched(estimator, counts)
+            rows[name]['KID_unbiased_x1000_interval'] = [1000 * v for v in ev.interval(real_boot[name])]
             del estimator
             if name != 'FP':
                 estimator = ev.PairedMMD(features[name], features['FP'], device)
@@ -391,6 +397,14 @@ def evaluate(args):
                 row['recovery_interval'] = ev.interval([(q - c) / d for q, c, d in zip(real_boot['Q'], real_boot[name], damage) if d > 0])
             else:
                 row['recovery'] = None
+        for name, baseline in [('Q-step-debias', 'Q-step'), ('traj_mse_from_debias', 'Q-step-debias'),
+                               ('traj_spec_w002_cold', 'Q-traj'), ('traj_spec_w010_cold', 'Q-traj'),
+                               ('skip3_tbins4+band_debias', 'FP')]:
+            if name in rows and baseline in rows:
+                delta = [1000 * (a - b0) for a, b0 in zip(real_boot[name], real_boot[baseline])]
+                rows[name]['paired_contrast'] = {
+                    'against': baseline, 'interval': ev.interval(delta),
+                    'delta_KID_x1000': rows[name]['KID_unbiased_x1000'] - rows[baseline]['KID_unbiased_x1000']}
         per_bank[b] = rows
         write(study.out / 'results.json', {'config': cfg, 'banks': per_bank})
         print(f'bank {b} evaluated', flush=True)
@@ -402,17 +416,17 @@ def evaluate(args):
                                        'spread': 'mean and standard deviation over evaluation banks; each bank uses its own fit'})
     text = table(summary, cfg, len(banks))
     (study.out / 'results.md').write_text(text, encoding='utf-8')     # the table has non-ASCII characters
-    sys.stdout.buffer.write(text.encode('utf-8') + b'\n')
+    print(text)
 
 
 def summarize(per_bank, fits, latency_report, study):
     summary = {}
     banks = sorted(per_bank)
-    for name in MAIN + EXTRA:
+    for name in dict.fromkeys((*MAIN, *EXTRA, *per_bank[banks[0]])):
         if not all(name in per_bank[b] for b in banks):
             continue
         row = {}
-        for key in ('KID_x1000', 'FID', 'coverage', 'endpoint_mse', 'KID_FP_x1000', 'delta_KID_x1000_vs_Q',
+        for key in ('KID_unbiased_x1000', 'KID_x1000', 'FID', 'coverage', 'endpoint_mse', 'KID_FP_x1000', 'delta_KID_x1000_vs_Q',
                     'delta_KID_FP_x1000_vs_Q', 'recovery', 'sampler_seconds_per_image_median'):
             values = [per_bank[b][name].get(key) for b in banks]
             if all(v is not None for v in values):
@@ -426,6 +440,9 @@ def summarize(per_bank, fits, latency_report, study):
                 arm = 'Q-final' if name == 'Q-final' else 'Q-step'
                 row['latency_overhead_percent'] = {k: v[arm]['overhead_percent_vs_Q'] for k, v in latency_report.items()
                                                    if k.startswith('batch_')}
+        elif 'model_bytes_delta' in per_bank[banks[0]][name]:
+            first = per_bank[banks[0]][name]
+            row['correction_bytes'] = first['correction_bytes'] + first['model_bytes_delta']
         summary[name] = row
     return summary
 
@@ -440,7 +457,7 @@ def table(summary, cfg, banks):
         if isinstance(value, dict):
             return ', '.join(f'{k[6:]}: {v:+.2f}%' for k, v in value.items())
         return f'{value:.{digits}g}' if isinstance(value, float) else str(value)
-    columns = [('KID×1000', 'KID_x1000', 3), ('FID', 'FID', 2), ('coverage', 'coverage', 3),
+    columns = [('KID×1000', 'KID_unbiased_x1000', 3), ('FID', 'FID', 2), ('coverage', 'coverage', 3),
                ('KID to FP ×1000', 'KID_FP_x1000', 3), ('end-point MSE', 'endpoint_mse', 5), ('recovery', 'recovery', 2),
                ('bytes', 'correction_bytes', 0), ('fit GPU-h', 'calibration_gpu_hours', 3),
                ('latency overhead by batch', 'latency_overhead_percent', 0)]
@@ -448,8 +465,8 @@ def table(summary, cfg, banks):
     for name, row in summary.items():
         text += f'| {name} | ' + ' | '.join(cell(row, key, digits) for _, key, digits in columns) + ' |\n'
     text += (f"\nCIFAR-10, Euler {cfg['steps']} steps, simulated W{cfg['weight_bits']}A{cfg['act_bits']}, "
-             f"{cfg['evaluation']} images per condition and bank, {banks} bank(s); mean ± standard deviation over banks. "
-             'KID, FID and coverage are against the CIFAR-10 test images; "KID to FP" is against the full-precision samples '
+             f"{cfg['evaluation']} images per condition and bank, {banks} bank(s). Values show the mean ± standard deviation over banks. "
+             'KID, FID and coverage are against the CIFAR-10 test images. "KID to FP" is against the full-precision samples '
              'from the same noise. Recovery = (KID_Q − KID) / (KID_Q − KID_FP), shown only when the quantization damage is '
              'resolved by the paired bootstrap.\n')
     return text

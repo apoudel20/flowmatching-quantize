@@ -1,4 +1,4 @@
-"""Team quantizer for the torchcfm CIFAR-10 UNet. See quantization/README.md.
+"""Grouped weight and activation quantization for the torchcfm CIFAR-10 UNet. See quantization/README.md.
 
     from quantization import QuantConfig, build, load
     q = build(fp_net, QuantConfig.from_json('quantization/configs/w4a8.json'), 'cuda')

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Command line for the quantization workstream.
+"""Quantization and evaluation commands.
 
     python -m quantization.cli inventory   --checkpoint CKPT
     python -m quantization.cli compare     --checkpoint CKPT --out DIR --config SPEC [--config SPEC ...] [--kid N]
@@ -33,7 +33,9 @@ from .config import QuantConfig, selected, weight_layers, layer_kind
 from .model import build, fp_velocity, hessians, load, noise_bank
 
 ROOT = Path(__file__).resolve().parents[1]
-REAL = ROOT / 'data' / 'real_test_32'
+DATA = ROOT / 'runs' / 'data'
+REAL = DATA / 'real_test_32'
+CHECKPOINT = DATA / 'checkpoint.pt'
 
 
 def parse_spec(spec):
@@ -97,10 +99,10 @@ class Session:
         return model, model.velocity, {'build_seconds': time.perf_counter() - started}
 
     def real_features(self):
-        path = ROOT / 'runs' / 'real_features_test.npy'
+        path = Path(self.args.out) / 'real_features_test.npy'
         if not path.exists():
             path.parent.mkdir(parents=True, exist_ok=True)
-            np.save(path, ev.folder_features(REAL, self.device))
+            np.save(path, ev.folder_features(self.args.real, self.device))
         return np.load(path)
 
     def quality(self, velocity, n, folder):
@@ -261,7 +263,8 @@ def inventory(args):
 def main():
     p = argparse.ArgumentParser()
     p.add_argument('command', choices=['inventory', 'compare', 'build', 'report', 'sensitivity', 'profile', 'rd', 'sweep'])
-    p.add_argument('--checkpoint', default=str(ROOT / 'checkpoints' / 'cfm_cifar10_weights_step_400000.pt'))
+    p.add_argument('--checkpoint', default=str(CHECKPOINT))
+    p.add_argument('--real', type=Path, default=REAL, help='CIFAR-10 test images for --kid')
     p.add_argument('--config', action='append', default=[])
     p.add_argument('--out')
     p.add_argument('--packed')

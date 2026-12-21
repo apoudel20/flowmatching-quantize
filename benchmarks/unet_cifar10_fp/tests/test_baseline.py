@@ -81,7 +81,7 @@ class BaselineTests(unittest.TestCase):
             run.mkdir()
             (run / 'plan.json').write_text('{}')
             config = p / 'cluster.env'
-            config.write_text(f'export UNET_CONTAINER_IMAGE=/fake.sif\nexport UNET_OVERLAY={p}/unet-baseline.ext3\nexport UNET_CACHE={p}/cache\n')
+            config.write_text(f'export UNET_CONTAINER_IMAGE=/fake.sif\nexport UNET_OVERLAY={p}/unet-baseline.ext3\nexport SLURM_ACCOUNT=test-account\nexport UNET_CACHE={p}/cache\n')
             bin_dir = p / 'bin'
             bin_dir.mkdir()
             sbatch = bin_dir / 'sbatch'
@@ -91,7 +91,7 @@ class BaselineTests(unittest.TestCase):
             result = subprocess.run(['bash', str(ROOT / 'nyu' / 'submit.sh'), 'generate', str(run), '--parsable'],
                                     env=env, check=True, capture_output=True, text=True)
             for expected in ['--gres=gpu:1', '--partition=c12m85-a100-1', '--export=ALL',
-                             '--account=csci_ga_3033-2026fa', f'--output={run}/slurm-%x-%j.out']:
+                             '--account=test-account', f'--output={run}/slurm-%x-%j.out']:
                 self.assertIn(expected, result.stdout)
 
             cpu = subprocess.run(['bash', str(ROOT / 'nyu' / 'submit.sh'), 'metrics-cpu', str(run), '--parsable'],

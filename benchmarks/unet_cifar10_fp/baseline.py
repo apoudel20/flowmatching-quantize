@@ -98,7 +98,7 @@ def prepare(args, plan):
         os.replace(temp, checkpoint)
     sha = file_hash(checkpoint)
     if plan['checkpoint_sha256_expected'] and sha != plan['checkpoint_sha256_expected']:
-        raise ValueError('Checkpoint SHA256 does not match the team-provided hash')
+        raise ValueError('Checkpoint SHA256 does not match the expected hash')
     require_same(root / 'model_lock.json', dict(checkpoint_sha256=sha, weights='ema_model',
                  architecture=plan['architecture'], source_url=plan['checkpoint_url'], model=plan['model']))
     real = root / 'real_test_32'
@@ -303,7 +303,7 @@ def main():
     parser.add_argument('--steps', type=int, default=50)
     parser.add_argument('--batch-size', type=int, default=128)
     parser.add_argument('--seed', type=int, default=3000)
-    parser.add_argument('--checkpoint-sha256', help='Expected SHA256 supplied by team; recommended')
+    parser.add_argument('--checkpoint-sha256', help='Expected checkpoint SHA256; recommended')
     parser.add_argument('--checkpoint', type=Path, help='Local checkpoint for prepare, otherwise download official release')
     parser.add_argument('--real-dir', type=Path, help='Existing CIFAR-10 test PNG directory to copy at prepare')
     parser.add_argument('--device', choices=['cuda', 'cpu'], default='cuda', help='Metrics only')

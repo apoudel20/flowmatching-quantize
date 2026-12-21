@@ -1,10 +1,25 @@
-# Experimental Results Summary (CIFAR-10 I-CFM, W4A8, 50-Step Euler)
+# CIFAR-10 results
 
-All metrics below are measured unless tagged computed. Primary quantized host `Q` is `runs/frozen/model.qfm` (18,731,542 B, 4.173 bpp, W4 symmetric group-128 GPTQ with act-order and MSE clipping, A8 asymmetric static MSE, 99/101 weight layers, scope `all`), bit-exact to `runs/study_team_5k/quantized.qfm`.
+These are the recorded results for the TorchCFM I-CFM U-Net with 50 Euler steps.
+The original packed W4A8 file was 18,731,542 bytes. Each comparison uses the
+same initial noise across methods. The original GPU runs and feature caches
+are not part of this repository. See [reproduction instructions](../experiments/)
+for the reconstructed experiment runner.
 
-## 1. Three-Bank Unified Comparison (Banks 0, 1, 2; 3 x 5,000 = 15,000 images/arm)
+## Three runs of 5,000 images per method
 
-Independent calibration fits per bank (seeds 1000, 1001, 1002); mean +/- SD across 3 banks. Source: `runs/phase4b_3bank/results.json` and `runs/study_team_5k/results.md`.
+Each run uses a fresh correction fit (seeds 1000–1002) and independent evaluation
+noise (3000–3002). Entries show means and sample standard deviations across runs.
+Extra bytes count range parameters inside the model and correction parameters
+outside it. They exclude file headers. The mixed-precision control removes three
+five-byte ranges but requires full-precision inputs at those layers.
+
+KID and FID compare generated images to the 10,000 real test images. KID to FP
+compares distributions of generated images and endpoint MSE compares images
+from the same noise. Lower is better except for coverage and recovery.
+Recovery measures the fraction of the KID gap to full precision removed by a fit.
+It can exceed 100% when a model scores below FP on KID to real images.
+That does not imply a closer match to the original generator.
 
 | Arm | Extra B (in / out) | KID x 1000 | FID | Coverage | KID to FP x 1000 | Endpoint MSE | KID Recovery |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -24,18 +39,24 @@ Independent calibration fits per bank (seeds 1000, 1001, 1002); mean +/- SD acro
 | `skip3_tbins4+band_debias` | +45 / +336 | 3.78 +/- 0.13 | 13.30 +/- 0.05 | 0.748 +/- 0.010 | 0.83 +/- 0.01 | 0.00152 | 99.5 +/- 0.8% |
 | `pct+state_step_onpolicy` | 0 / +7200 | 5.57 +/- 0.33 | 15.75 +/- 0.34 | 0.699 +/- 0.011 | 2.49 +/- 0.04 | 0.00452 | 85.9 +/- 1.6% |
 
-### Key 3-Bank Paired Contrasts (delta KID x 1000, mean +/- SD across banks; 500-rep bootstrap per bank)
+### Paired KID differences (×1,000)
+
+Values show mean ± SD across runs. Each run also used 500 paired bootstrap resamples.
+
 - `Q-step-debias - Q-step`: `-5.88 +/- 0.22` (negative on all 3 banks)
 - `band_debias - Q-step-debias`: `-2.75 +/- 0.08` (negative on all 3 banks)
 - `skip3_tbins4 - band_debias`: `-0.42 +/- 0.10` (negative on all 3 banks)
 - `skip3_tbins4 - all_tbins4`: `+0.15 +/- 0.04` (33x fewer extra bytes for `skip3_tbins4`)
-- `skip3_tbins4+band_debias - FP`: `+0.07 +/- 0.10` (95% bootstrap CI covers 0 on all 3 banks; cuts KID_to_FP 4.9x vs `skip3_tbins4` and 6.3x vs `band_debias`)
+- `skip3_tbins4+band_debias - FP`: `+0.07 +/- 0.10` (95% bootstrap CI covers 0 in all three runs)
 - `pct+state_step_onpolicy - static_percentile_all`: `-3.59 +/- 0.36` (negative on all 3 banks)
-- `pct+state_step_onpolicy - state_step_onpolicy`: `+2.35 +/- 0.20` (static MSE + external beats static percentile + external on all 3 banks)
+- `pct+state_step_onpolicy - state_step_onpolicy`: `+2.35 +/- 0.20` (positive on all three runs)
 
-## 2. H4: Causal Diagnosis and Spectral Energy Fix for `Q-traj` (Bank 0, N = 5,000, 96 bytes)
+## Fitting through the trajectory
 
-Source: `runs/phase5_h4_traj/results.json`. All `TimeBinAffine` arms use 4 time bins x 3 channels (24 scalars, 96 B).
+First run only, 5,000 images per method. All six tables use 96 bytes. The
+last-quarter scale averages the three channel scales. The spectral fits
+used fewer updates and both weights were evaluated on the same sample.
+These are exploratory comparisons.
 
 | Arm | Init | Loss | Updates | KID x 1000 [95% CI] | FID | Coverage | KID to FP x 1000 | Endpoint MSE | Bin-3 mean `a` | Recovery |
 |---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -46,20 +67,40 @@ Source: `runs/phase5_h4_traj/results.json`. All `TimeBinAffine` arms use 4 time 
 | `traj_spec_w002_cold` | identity | MSE + 0.02 spec | 80 | 4.71 [4.40, 5.03] | 15.75 | 0.709 | 6.07 | 0.00305 | 1.123 | 91.3% |
 | `traj_spec_w010_cold` | identity | MSE + 0.10 spec | 80 | 4.82 [4.48, 5.18] | 16.01 | 0.709 | 5.79 | 0.00265 | 1.105 | 90.5% |
 
-- Causal contrast `traj_mse_from_debias - Q-step-debias`: `dKID = +9.23 [+8.93, +9.52]` (endpoint MSE drops while KID collapses).
-- Fix contrasts: `traj_spec_w002_cold - Q-traj = -8.06 [-8.43, -7.70]` and `traj_spec_w002_cold - Q-step-debias = -1.50 [-1.71, -1.30]`.
+- Change after fitting on pixel error `traj_mse_from_debias - Q-step-debias`: `dKID = +9.23 [+8.93, +9.52]`.
+- Spectral comparisons: `traj_spec_w002_cold - Q-traj = -8.06 [-8.43, -7.70]` and `traj_spec_w002_cold - Q-step-debias = -1.50 [-1.71, -1.30]`.
 
-## 3. Supporting Measured Ablations (Bank 0, N = 5,000)
+![First-run fit comparison](figures/objectives.png)
 
-- **Bit-equivalent sweeps (`runs/phase4a_sweeps/results.json`):**
-  - Weight sweep at static A8: `W3A8` KID `38.05`, `W4A8` `17.21`, `W5A8` `15.15`, `W6A8` `14.62`, `W8A8` `14.52` (+17.84 MB recovers 19.7%).
-  - Activation sweep at W4: `W4A8` `17.21`, `W4A10` `2.48` (FID `12.15`), `W4A12` `3.36` (FID `12.59`), `W4A16` `3.43`, `W4_actFP` `3.31` (FID `12.52`).
-- **Time-binning granularity on the 3 skip convs (`runs/phase3_pareto/results.json`):**
+## Precision sweeps
+
+First run, 5,000 images per condition. W denotes weight bits and A activation bits.
+Raising weight precision to eight bits added 17.84 MB and closed 19.7% of the KID gap.
+
+| Weight bits | Activation bits | KID × 1,000 |
+|---|---|---|
+| 3 | 8 | 38.05 |
+| 4 | 8 | 17.21 |
+| 5 | 8 | 15.15 |
+| 6 | 8 | 14.62 |
+| 8 | 8 | 14.52 |
+| 4 | 10 | 2.48 |
+| 4 | 12 | 3.36 |
+| 4 | 16 | 3.43 |
+| 4 | FP | 3.31 |
+
+FID was 12.15 at W4A10, 12.59 at W4A12 and 12.52 with full-precision activations.
+
+![Sweep of weight and activation precision](figures/precision.png)
+
+## Additional checks
+
+- **Time intervals in three decoder layers**
   - `skip3_tbins4` (+45 B): KID `3.10`, FID `13.61`, MSE `0.00206`.
   - `skip3_tbins10` (+135 B): KID `3.76`, FID `14.06`, MSE `0.00300`.
-  - `skip3_tbins50` (+735 B): KID `5.34`, FID `15.86`, MSE `0.00549` (per-bin calibration reservoir variance).
-- **Calibration-draw robustness (seeds 600, 610, 620, `runs/phase4a_sweeps/results.json`):**
+  - `skip3_tbins50` (+735 B): KID `5.34`, FID `15.86`, MSE `0.00549`.
+- **Calibration seeds 600, 610 and 620**
   - `Q`: `17.88 +/- 0.59`; `band_debias`: `3.35 +/- 0.23` (`101.2 +/- 1.5%`); `band_step_onpolicy`: `3.05 +/- 0.24` (`103.3 +/- 1.6%`); `skip3_tbins4`: `3.00 +/- 0.26` (`103.6 +/- 1.7%`).
-- **FP controls & latency (`runs/phase2_mechanism/results.json`):**
-  - Applying Q-fitted tables to `FP` worsens FID by `+0.99` to `+1.81` and coverage by `-0.012` to `-0.030`, while nudging KID by `-0.05` to `-0.19` (<=1.3% of Q recovery), ruling out Velocity Deficit.
-  - 30-repeat sampling latency overhead: <=1.43% at batch 1 and <=0.10% at batch 256.
+- **Full-precision controls and latency**
+  - Applying Q-fitted tables to `FP` worsens FID by `+0.99` to `+1.81` and coverage by `-0.012` to `-0.030`, while nudging KID by `-0.05` to `-0.19` (<=1.3% of Q recovery).
+  - Final-image and step corrections, 30 timing repeats with simulated arithmetic: <=1.43% at batch 1 and <=0.10% at batch 256.

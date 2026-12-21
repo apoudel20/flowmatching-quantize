@@ -20,7 +20,7 @@ class NYULaunchTests(unittest.TestCase):
             fake.write_text('#!/usr/bin/env python3\nimport json,os,sys\nprint(json.dumps({"args":sys.argv[1:],"stage":os.environ["BENCH_STAGE"],"run":os.environ["BENCH_WORKDIR"],"caption_gpu":os.environ.get("BENCH_CAPTIONS_GPU")}))\n')
             fake.chmod(0o755)
             cfg = path / 'cluster.env'
-            cfg.write_text('export BENCH_CONTAINER_IMAGE=/fake/image.sif\nexport BENCH_OVERLAY=/fake/env.ext3\nexport SLURM_ACCOUNT=csci_ga_3033-2026fa\n')
+            cfg.write_text('export BENCH_CONTAINER_IMAGE=/fake/image.sif\nexport BENCH_OVERLAY=/fake/env.ext3\nexport SLURM_ACCOUNT=test-account\n')
             env = dict(os.environ, PATH=f'{path}:{os.environ["PATH"]}', BENCH_CONFIG_FILE=str(cfg))
             for model in ('flux3-klein', 'sana'):
                 run = path / f'{model} run with spaces'
@@ -31,7 +31,7 @@ class NYULaunchTests(unittest.TestCase):
                                           env=env, check=True, capture_output=True, text=True)
                     result = json.loads(proc.stdout)
                     args = result['args']
-                    self.assertIn('--account=csci_ga_3033-2026fa', args)
+                    self.assertIn('--account=test-account', args)
                     self.assertIn('--dependency=afterok:123', args)
                     self.assertIn('--time=00:30:00', args)
                     self.assertIn('--parsable', args)

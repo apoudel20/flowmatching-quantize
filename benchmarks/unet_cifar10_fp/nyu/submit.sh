@@ -25,6 +25,6 @@ case "$UNET_STAGE" in
 esac
 # Output location is absolute, independent of the submission terminal's working directory.
 export SLURM_EXPORT_ENV=ALL
-sbatch --account="${SLURM_ACCOUNT:-csci_ga_3033-2026fa}" "${resources[@]}" "$@" \
+sbatch --account="${SLURM_ACCOUNT:?Set SLURM_ACCOUNT in cluster.env}" "${resources[@]}" "$@" \
   --job-name="unet-$UNET_STAGE" --output="$UNET_WORKDIR/slurm-%x-%j.out" \
   --export=ALL "$UNET_DIR/nyu/job.sh"

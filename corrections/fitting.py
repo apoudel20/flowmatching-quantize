@@ -64,8 +64,8 @@ class StepStatistics:
 
 @torch.no_grad()
 def collect_step_statistics(velocity_reference, velocity_quantized, noise, steps, batch, device, states='quantized'):
-    """Evaluate both models at the same states. states='quantized' follows the uncorrected quantized trajectory
-    (the proposal's definition); states='reference' follows the full-precision trajectory."""
+    """Evaluate both models at the same states. states='quantized' follows the uncorrected quantized trajectory.
+    states='reference' follows the full-precision trajectory."""
     if states not in ('quantized', 'reference'):
         raise ValueError('states must be quantized or reference')
     stats = None
@@ -83,7 +83,7 @@ def collect_step_statistics(velocity_reference, velocity_quantized, noise, steps
 def fit_step(stats, bins=4, estimator='least_squares'):
     """Per-(time bin, channel) affine from paired velocity moments.
 
-    least_squares   minimizes E||a v_q + beta - v_fp||^2 (the proposal's per-step fit). With noisy v_q it shrinks:
+    least_squares   minimizes E||a v_q + beta - v_fp||^2. With noisy v_q it shrinks:
                     a = Cov(v_fp, v_q) / Var(v_q) < 1 / gain.
     debias          inverts the regression v_q = gain * v_fp + offset: a = 1 / gain, beta = -offset / gain. Unbiased
                     restoration of the full-precision velocity; larger per-step error, no systematic attenuation.
@@ -227,10 +227,10 @@ def fit_traj(velocity_quantized, noise, target, steps, bins=4, init=None, update
         optimizer.step()
         done = update
         if update % evaluate_every == 0 or update == updates:
-            history.append({'update': update, 'train': float(obj), 'validation': validate(update),
+            history.append({'update': update, 'train': float(obj.detach()), 'validation': validate(update),
                             'seconds': time.perf_counter() - started})
         if max_seconds is not None and time.perf_counter() - started > max_seconds:
-            history.append({'update': update, 'train': float(obj), 'validation': validate(update),
+            history.append({'update': update, 'train': float(obj.detach()), 'validation': validate(update),
                             'seconds': time.perf_counter() - started, 'stopped': 'time limit'})
             break
     if best is not None:

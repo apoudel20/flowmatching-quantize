@@ -1,4 +1,4 @@
-"""The team quantizer on the real torchcfm UNet architecture (random weights, CPU). Skipped without torchcfm."""
+"""The grouped quantizer on the real torchcfm UNet architecture (random weights, CPU). Skipped without torchcfm."""
 from pathlib import Path
 import sys
 import tempfile

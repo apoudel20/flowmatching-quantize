@@ -1,4 +1,4 @@
-"""Image-quality metrics for the correction study (stand-in for the team's evaluator).
+"""Image-quality metrics for the correction study.
 
 Real-reference metrics use clean-fid InceptionV3 features of 32x32 PNGs against the CIFAR-10 test images, like
 benchmarks/flux3_cifar10_fp: FID, KID (100 subsets of up to 1000, numpy seed 0) and coverage (Naeem et al. 2020,

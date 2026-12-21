@@ -9,7 +9,7 @@ export BENCH_WORKDIR="${2:?Specify an absolute workdir created by init}"
 shift 2
 [[ "$BENCH_WORKDIR" == /* ]] || { echo 'Use an absolute workdir.' >&2; exit 2; }
 [[ -f "$BENCH_WORKDIR/plan.json" ]] || { echo 'Run init first.' >&2; exit 2; }
-export SLURM_ACCOUNT="${SLURM_ACCOUNT:-csci_ga_3033-2026fa}"
+export SLURM_ACCOUNT="${SLURM_ACCOUNT:?Set SLURM_ACCOUNT in cluster.env}"
 : "${BENCH_CONTAINER_IMAGE:?Copy nyu/cluster.env.example to nyu/cluster.env and edit it first}"
 : "${BENCH_OVERLAY:?Set BENCH_OVERLAY in nyu/cluster.env}"
 case "$BENCH_STAGE" in

@@ -1,1 +1,29 @@
+# Local environments, editor files and credentials
+.venv*/
+.env
+.env.*
+!.env.example
+**/nyu/cluster.env
+.DS_Store
 __pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+.ipynb_checkpoints/
+# Model weights, data, experiment outputs and job logs
+runs/
+data/
+checkpoints/
+cache/
+*.qfm
+*.pt
+*.pth
+*.safetensors
+*.npy
+*.npz
+*.out
+*.err
+*.log
+*.ext3
+*.sif
