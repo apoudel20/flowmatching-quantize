@@ -101,6 +101,18 @@ class CoreTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             QuantConfig.from_json({'weight_bitz': 4})
 
+    def test_time_bin_boundaries_50_steps(self):
+        for nbins in (1, 4, 10, 50):
+            timer = core.Bin(nbins)
+            act = core.ActQuant(8, False, nbins, timer, reservoir=64)
+            act.mode = 'observe'
+            for k in range(50):
+                timer.set(k * (1.0 / 50))
+                act(torch.randn(256))
+            stats = act.finish('minmax')
+            self.assertEqual(len(stats), nbins)
+            self.assertTrue(bool((act.scale > 0).all()))
+
 
 @unittest.skipUnless(READY, 'torchcfm is required')
 class ModelTests(unittest.TestCase):
@@ -173,6 +185,49 @@ class ModelTests(unittest.TestCase):
         b = build(self.fp, cfg, 'cpu', batch=4, log=lambda *_: None)
         sa, sb = a.net.state_dict(), b.net.state_dict()
         self.assertTrue(all(torch.equal(sa[k], sb[k]) for k in sa))
+
+    def test_layer_overrides_validation(self):
+        with self.assertRaises(ValueError):
+            QuantConfig(layer_overrides={'a': {'act_bitz': 8}})
+        for bits in (1, 17):
+            with self.assertRaises(ValueError):
+                QuantConfig(layer_overrides={'a': {'act_bits': bits}})
+        with self.assertRaises(ValueError):
+            QuantConfig(layer_overrides={'a': {'act_time_bins': 0}})
+        with self.assertRaises(ValueError):
+            selected(self.fp, QuantConfig(layer_overrides={'no.such.layer': {'act_time_bins': 4}}))
+        name = selected(self.fp, QuantConfig())[0]
+        cfg = QuantConfig(layer_overrides={name: {'act_time_bins': 4, 'act_bits': 12}})
+        self.assertEqual(QuantConfig.from_json(cfg.to_json()), cfg)
+        legacy = QuantConfig().to_json()
+        del legacy['layer_overrides']
+        self.assertEqual(QuantConfig.from_json(legacy).layer_overrides, {})
+
+    def test_layer_overrides_build_pack_and_accounting(self):
+        names = selected(self.fp, QuantConfig())[:3]
+        overrides = {names[0]: {'act_time_bins': 4}, names[1]: {'act_bits': None},
+                     names[2]: {'act_bits': 12, 'act_range': 'percentile'}}
+        cfg = QuantConfig(act_bits=8, act_time_bins=1, layer_overrides=overrides, calib_samples=2, calib_steps=4,
+                          reservoir=256)
+        q = build(self.fp, cfg, 'cpu', batch=2, hessian_batch=2, log=lambda *_: None)
+        with tempfile.TemporaryDirectory() as d:
+            q.save(Path(d) / 'q.qfm')
+            r = load(self.fp, Path(d) / 'q.qfm', 'cpu')
+            a, b = q.net.state_dict(), r.net.state_dict()
+            self.assertEqual(set(a), set(b))
+            self.assertTrue(all(torch.equal(a[k], b[k]) for k in a))
+            for t in (0.1, 0.5, 0.9):
+                self.assertTrue(torch.equal(q.velocity(self.noise, t), r.velocity(self.noise, t)))
+        man = q.manifest()
+        rows = {row['layer']: row for row in man['layers']}
+        self.assertEqual((rows[names[0]]['act_time_bins'], rows[names[0]]['act_bits'], rows[names[0]]['act_param_bits']),
+                         (4, 8, 160))
+        self.assertEqual(rows[names[1]]['act_bits'], 32)
+        self.assertNotIn('act_param_bits', rows[names[1]])
+        self.assertEqual((rows[names[2]]['act_bits'], rows[names[2]]['act_time_bins'], rows[names[2]]['act_param_bits']),
+                         (12, 1, 48))
+        t = man['totals']
+        self.assertEqual(t['bits'], sum(row['stored_bits'] for row in man['layers']) + 32 * t['norm_params_fp32'])
 
     def test_high_bits_are_close_to_identity(self):
         cfg = QuantConfig(weight_bits=8, weight_method='rtn', group_size=None, weight_clip='max', act_bits=None, **SMALL)

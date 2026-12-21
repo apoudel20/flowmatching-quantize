@@ -128,6 +128,52 @@ def rollout(velocity, x, steps, correction, recompute=True):
     return x
 
 
+def _radial_band_masks(h, w, bands, device):
+    fy = torch.fft.fftfreq(h, device=device) * h
+    fx = torch.fft.rfftfreq(w, device=device) * w
+    r = torch.sqrt(fy[:, None] ** 2 + fx[None, :] ** 2)
+    edges = torch.linspace(0.0, float(r.max()) + 1e-6, bands + 1, device=device)
+    return [m for m in ((r >= edges[b]) & (r < edges[b + 1]) for b in range(bands)) if m.any()]
+
+
+def _spectral_energy_loss(x, target, masks, eps=1e-6):
+    fx = torch.fft.rfft2(x.float(), norm='ortho')
+    ft = torch.fft.rfft2(target.float(), norm='ortho')
+    px_all = fx.real * fx.real + fx.imag * fx.imag
+    pt_all = ft.real * ft.real + ft.imag * ft.imag
+    total = 0.0
+    for m in masks:
+        px = px_all[..., m].mean(dim=(0, 2))
+        pt = pt_all[..., m].mean(dim=(0, 2))
+        total = total + ((torch.log(px + eps) - torch.log(pt + eps)) ** 2).mean()
+    return total / len(masks)
+
+
+@torch.no_grad()
+def _validation_loss(velocity, noise, target, steps, batch, device, correction, loss, spectral_weight, masks, eps=1e-6):
+    if loss == 'mse':
+        return endpoint_error(velocity, noise, target, steps, batch, device, correction)
+    mse_sum = 0.0
+    px_sum = [torch.zeros(noise.shape[1], dtype=torch.float64, device=device) for _ in masks]
+    pt_sum = [torch.zeros(noise.shape[1], dtype=torch.float64, device=device) for _ in masks]
+    for i in range(0, len(noise), batch):
+        x = euler(velocity, noise[i:i + batch].to(device), steps, correction)
+        t = target[i:i + batch].to(device)
+        mse_sum += float(((x - t) ** 2).sum())
+        fx = torch.fft.rfft2(x.float(), norm='ortho')
+        ft = torch.fft.rfft2(t.float(), norm='ortho')
+        px_all = fx.real * fx.real + fx.imag * fx.imag
+        pt_all = ft.real * ft.real + ft.imag * ft.imag
+        for b, m in enumerate(masks):
+            px_sum[b] += px_all[..., m].mean(dim=2).sum(dim=0).double()
+            pt_sum[b] += pt_all[..., m].mean(dim=2).sum(dim=0).double()
+    mse = mse_sum / target.numel()
+    n = len(noise)
+    spec = sum(float(((torch.log(px_sum[b] / n + eps) - torch.log(pt_sum[b] / n + eps)) ** 2).mean())
+               for b in range(len(masks))) / len(masks)
+    return float(mse + spectral_weight * spec)
+
+
 @torch.no_grad()
 def endpoint_error(velocity, noise, target, steps, batch, device, correction=None, final=None):
     """Mean squared end-point error against the full-precision end points (per element)."""
@@ -139,7 +185,8 @@ def endpoint_error(velocity, noise, target, steps, batch, device, correction=Non
 
 
 def fit_traj(velocity_quantized, noise, target, steps, bins=4, init=None, updates=200, batch=64, lr=1e-2,
-             validation=None, evaluate_every=20, seed=0, device='cuda', recompute=True, max_seconds=None):
+             validation=None, evaluate_every=20, seed=0, device='cuda', recompute=True, max_seconds=None,
+             loss='mse', spectral_weight=0.05, spectral_bands=6):
     """Minimize E||x_K(x_0) - x_K^FP(x_0)||^2 over the correction with Adam, back-propagating through every step.
 
     noise/target: calibration noise and the full-precision end points for the same noise (CPU tensors).
@@ -147,7 +194,10 @@ def fit_traj(velocity_quantized, noise, target, steps, bins=4, init=None, update
     correction included), otherwise the last one. velocity_quantized must be differentiable in x (straight-through
     activation rounding); its weights must not require gradients.
     """
+    if loss not in ('mse', 'spectral_energy'):
+        raise ValueError('Unknown trajectory loss')
     started = time.perf_counter()
+    masks = _radial_band_masks(noise.shape[2], noise.shape[3], spectral_bands, device) if loss == 'spectral_energy' else None
     correction = (init if init is not None else TimeBinAffine(bins, noise.shape[1])).to(device)
     correction = TimeBinAffine.from_coefficients(correction.a.detach().clone(), correction.beta.detach().clone()).to(device)
     optimizer = torch.optim.Adam(correction.parameters(), lr=lr)
@@ -158,7 +208,8 @@ def fit_traj(velocity_quantized, noise, target, steps, bins=4, init=None, update
         nonlocal best
         if validation is None:
             return None
-        value = endpoint_error(velocity_quantized, validation[0], validation[1], steps, batch, device, correction)
+        value = _validation_loss(velocity_quantized, validation[0], validation[1], steps, batch, device, correction,
+                                 loss, spectral_weight, masks)
         if best is None or value < best[0]:
             best = (value, update, correction.a.detach().clone(), correction.beta.detach().clone())
         return value
@@ -168,16 +219,18 @@ def fit_traj(velocity_quantized, noise, target, steps, bins=4, init=None, update
     for update in range(1, updates + 1):
         index = torch.randint(len(noise), (batch,), generator=generator)
         x = rollout(velocity_quantized, noise[index].to(device), steps, correction, recompute)
-        loss = ((x - target[index].to(device)) ** 2).mean()
+        t_batch = target[index].to(device)
+        mse_loss = ((x - t_batch) ** 2).mean()
+        obj = mse_loss if loss == 'mse' else mse_loss + spectral_weight * _spectral_energy_loss(x, t_batch, masks)
         optimizer.zero_grad(set_to_none=True)
-        loss.backward()
+        obj.backward()
         optimizer.step()
         done = update
         if update % evaluate_every == 0 or update == updates:
-            history.append({'update': update, 'train': float(loss), 'validation': validate(update),
+            history.append({'update': update, 'train': float(obj), 'validation': validate(update),
                             'seconds': time.perf_counter() - started})
         if max_seconds is not None and time.perf_counter() - started > max_seconds:
-            history.append({'update': update, 'train': float(loss), 'validation': validate(update),
+            history.append({'update': update, 'train': float(obj), 'validation': validate(update),
                             'seconds': time.perf_counter() - started, 'stopped': 'time limit'})
             break
     if best is not None:
@@ -189,4 +242,6 @@ def fit_traj(velocity_quantized, noise, target, steps, bins=4, init=None, update
            'quantized_forward_calls': done * steps * batch * (2 if recompute else 1),
            'quantized_backward_calls': done * steps * batch,
            'history': history, 'fit_seconds': time.perf_counter() - started}
+    if loss != 'mse':
+        log.update(loss=loss, spectral_weight=spectral_weight, spectral_bands=spectral_bands)
     return correction, log

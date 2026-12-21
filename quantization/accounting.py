@@ -58,8 +58,9 @@ def manifest(model):
         act = layers[name].act if name in layers else None
         act_bits = 0
         if act is not None:
-            act_bits = act.scale.numel() * (32 + (0 if cfg.act_symmetric else 8))
-            row.update(act_bits=cfg.act_bits, act_symmetric=cfg.act_symmetric, act_time_bins=act.scale.numel(),
+            zero_elem_bits = 0 if act.symmetric else (8 if act.bits <= 8 else 16)
+            act_bits = act.scale.numel() * (32 + zero_elem_bits)
+            row.update(act_bits=act.bits, act_symmetric=act.symmetric, act_time_bins=act.scale.numel(),
                        act_param_bits=act_bits)
         else:
             row['act_bits'] = 32

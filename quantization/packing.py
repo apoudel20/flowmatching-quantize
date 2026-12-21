@@ -65,9 +65,13 @@ def save(model, path):
         if layer.act is not None:
             add(f'{name}.act_scale', layer.act.scale.cpu().numpy().astype('<f4').tobytes(), kind='raw',
                 dtype='float32', shape=list(layer.act.scale.shape))
-            if not cfg.act_symmetric:
-                add(f'{name}.act_zero', layer.act.zero.cpu().numpy().astype(np.uint8).tobytes(), kind='raw',
-                    dtype='uint8', shape=list(layer.act.zero.shape))
+            if not layer.act.symmetric:
+                if layer.act.bits <= 8:
+                    add(f'{name}.act_zero', layer.act.zero.cpu().numpy().astype(np.uint8).tobytes(), kind='raw',
+                        dtype='uint8', shape=list(layer.act.zero.shape))
+                else:
+                    add(f'{name}.act_zero', layer.act.zero.cpu().numpy().astype('<u2').tobytes(), kind='raw',
+                        dtype='uint16', shape=list(layer.act.zero.shape))
     for key, tensor in fp_state(model).items():
         if key not in quantized_weights:
             add(key, tensor.detach().cpu().float().numpy().astype('<f4').tobytes(), kind='raw', dtype='float32',
@@ -111,7 +115,7 @@ def _tensor(entry, raw):
     if entry['kind'] == 'bits':
         count = int(np.prod(entry['shape']))
         return torch.from_numpy(unpack_bits(raw, entry['bits'], count).reshape(entry['shape']).copy())
-    dtype = {'float16': '<f2', 'float32': '<f4', 'uint8': np.uint8}[entry['dtype']]
+    dtype = {'float16': '<f2', 'float32': '<f4', 'uint8': np.uint8, 'uint16': '<u2'}[entry['dtype']]
     return torch.from_numpy(np.frombuffer(raw, dtype=dtype).reshape(entry['shape']).copy())
 
 
@@ -151,12 +155,14 @@ def load(fp_net, path, device='cuda'):
     for name in names:
         act = None
         if f'{name}.act_scale' in blobs:
-            act = core.ActQuant(cfg.act_bits, cfg.act_symmetric, cfg.act_time_bins, timer, cfg.reservoir).to(device)
-            act.scale.copy_(_tensor(*blobs[f'{name}.act_scale']))
+            la = cfg.layer_act(name)
+            act_scale = _tensor(*blobs[f'{name}.act_scale'])
+            act = core.ActQuant(la['act_bits'], la['act_symmetric'], act_scale.numel(), timer, cfg.reservoir).to(device)
+            act.scale.copy_(act_scale)
             if f'{name}.act_zero' in blobs:
                 act.zero.copy_(_tensor(*blobs[f'{name}.act_zero']).float())
             else:
-                act.zero.fill_(core.code_range(cfg.act_bits, True)[1])
+                act.zero.fill_(core.code_range(la['act_bits'], True)[1])
         _replace(net, name, QuantLayer(modules[name], act))
     report = {'config': cfg.to_json(), 'loaded_from': str(path)}
     return QuantizedUNet(net, cfg, names, packed, timer, report).eval()
